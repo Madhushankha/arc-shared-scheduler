@@ -1,0 +1,57 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>Arc.Shared.EfCore</name>
+    </assembly>
+    <members>
+        <member name="M:Arc.Shared.EfCore.DbFactory.IDbFactoryBase`1.UseTransactionAsync">
+            <summary>
+            Begin transaction
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:Arc.Shared.EfCore.DbFactory.IDbFactoryBase`1.BeginUnitOfWorkAsync">
+            <summary>
+            Begin unit of work
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:Arc.Shared.EfCore.DbFactory.IDbFactoryBase`1.SeedDataAsync">
+            <summary>
+            Seed you data
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:Arc.Shared.EfCore.DbFactory.IDbFactoryBase`1.EnsureMigrationAsync">
+            <summary>
+            Ensure migration
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:Arc.Shared.EfCore.Repository.IRepository`1.GetAll">
+            <summary>
+            Get all items as IQueryable<typeparamref name="T"/> 
+            </summary>
+            <returns></returns>
+        </member>
+        <member name="M:Arc.Shared.EfCore.Repository.IRepository`1.Insert(`0)">
+            <summary>
+            Insert new entity into database
+            </summary>
+            <param name="entity"></param>
+            <returns></returns>
+        </member>
+        <member name="M:Arc.Shared.EfCore.Repository.IRepository`1.Update(`0)">
+            <summary>
+            Update existing entity in database
+            </summary>
+            <param name="entity"></param>
+        </member>
+        <member name="M:Arc.Shared.EfCore.Repository.IRepository`1.Delete(`0)">
+            <summary>
+            Delete entity from database
+            </summary>
+            <param name="entity"></param>
+        </member>
+    </members>
+</doc>

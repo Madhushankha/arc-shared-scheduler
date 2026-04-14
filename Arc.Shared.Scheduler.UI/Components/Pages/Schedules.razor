@@ -1,0 +1,227 @@
+@page "/schedules"
+@rendermode InteractiveServer
+@using Arc.Shared.Scheduler.Services
+@using Arc.Shared.Scheduler.DTOs.Responses
+@inject ISchedulerService SchedulerService
+@inject ISchedulerStatsService StatsService
+@inject NavigationManager NavigationManager
+
+<PageTitle>Schedules</PageTitle>
+
+<div class="page-header">
+    <h1>Schedules</h1>
+    <p>View and manage all scheduled events across systems</p>
+</div>
+
+<!-- Filters -->
+<div class="filters-row">
+    <div class="form-group" style="min-width: 180px;">
+        <label>System</label>
+        <select @bind="_filterSystem" class="form-control">
+            <option value="">All Systems</option>
+            @foreach (var s in _systems)
+            {
+                <option value="@s">@s</option>
+            }
+        </select>
+    </div>
+    <div class="form-group" style="min-width: 180px;">
+        <label>Type</label>
+        <input @bind="_filterType" class="form-control" placeholder="e.g. flight_recheck" />
+    </div>
+    <div class="form-group" style="min-width: 180px;">
+        <label>Status</label>
+        <select @bind="_filterStatus" class="form-control">
+            <option value="">All Statuses</option>
+            <option value="Active">Active</option>
+            <option value="Ready">Ready</option>
+            <option value="Executing">Executing</option>
+            <option value="Completed">Completed</option>
+            <option value="Cancelled">Cancelled</option>
+            <option value="Expired">Expired</option>
+            <option value="Failed">Failed</option>
+        </select>
+    </div>
+    <div class="form-group" style="min-width: 200px;">
+        <label>Correlation ID</label>
+        <input @bind="_filterCorrelationId" class="form-control" placeholder="e.g. pnr-ABC123" />
+    </div>
+    <div class="form-group" style="display: flex; gap: 8px; align-items: end; padding-bottom: 2px;">
+        <button class="btn btn-primary btn-sm" @onclick="ApplyFilter">
+            <span>Search</span>
+        </button>
+        <button class="btn btn-outline btn-sm" @onclick="ClearFilter">
+            <span>Clear</span>
+        </button>
+    </div>
+</div>
+
+@if (_loading)
+{
+    <div class="loading">
+        <div class="loading-spinner"></div>
+        <div>Loading schedules...</div>
+    </div>
+}
+else if (_result is not null && _result.Items.Count > 0)
+{
+    <div class="table-container">
+        <table>
+            <thead>
+                <tr>
+                    <th>System</th>
+                    <th>Type</th>
+                    <th>Status</th>
+                    <th>Correlation ID</th>
+                    <th>Trigger At</th>
+                    <th>Next Trigger</th>
+                    <th>Retries</th>
+                    <th>Created</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var item in _result.Items)
+                {
+                    <tr style="cursor: pointer;" @onclick="() => NavigateToDetail(item.Id)">
+                        <td><span class="mono" style="color: var(--accent);">@item.System</span></td>
+                        <td><span class="mono">@item.Type</span></td>
+                        <td><span class="badge @GetStatusBadgeClass(item.Status)">@item.Status</span></td>
+                        <td><span class="mono" style="font-size: 12px; color: var(--text-secondary);">@item.CorrelationId</span></td>
+                        <td style="white-space: nowrap;">@item.TriggerAt.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                        <td style="white-space: nowrap;">@(item.NextTriggerAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—")</td>
+                        <td style="text-align: center;">
+                            <span style="color: var(--text-primary);">@item.RetryCount</span>
+                            <span style="color: var(--text-muted);">/</span>
+                            <span style="color: var(--text-muted);">@item.MaxRetries</span>
+                        </td>
+                        <td style="white-space: nowrap; color: var(--text-secondary);">@item.CreatedAt.ToString("yyyy-MM-dd HH:mm")</td>
+                        <td @onclick:stopPropagation="true">
+                            @if (item.Status is "Active" or "Ready")
+                            {
+                                <div style="display: flex; gap: 6px;">
+                                    <button class="btn btn-danger btn-sm" @onclick="() => CancelSchedule(item.Id)">Cancel</button>
+                                    <button class="btn btn-primary btn-sm" @onclick="() => TriggerSchedule(item.Id)">Trigger</button>
+                                </div>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+
+    <div class="pagination">
+        <button class="btn btn-outline btn-sm" disabled="@(_page <= 1)" @onclick="PreviousPage">Previous</button>
+        <span class="pagination-info">Page @_page of @_result.TotalPages &middot; @_result.TotalCount total</span>
+        <button class="btn btn-outline btn-sm" disabled="@(_page >= _result.TotalPages)" @onclick="NextPage">Next</button>
+    </div>
+}
+else if (_result is not null && _result.Items.Count == 0)
+{
+    <div class="empty-state">
+        <div class="empty-state-icon">📋</div>
+        <div class="empty-state-text">No schedules found</div>
+        <div class="empty-state-hint">Try adjusting your filters</div>
+    </div>
+}
+else
+{
+    <div class="empty-state">
+        <div class="empty-state-icon">🔍</div>
+        <div class="empty-state-text">Search for schedules</div>
+        <div class="empty-state-hint">Select a system or click Search to view all</div>
+    </div>
+}
+
+@code {
+    private List<string> _systems = [];
+    private string _filterSystem = "";
+    private string _filterType = "";
+    private string _filterStatus = "";
+    private string _filterCorrelationId = "";
+    private int _page = 1;
+    private const int PageSize = 25;
+    private bool _loading;
+    private PagedResponse<ScheduleResponse>? _result;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _systems = await StatsService.GetDistinctSystemsAsync();
+
+        var uri = NavigationManager.ToAbsoluteUri(NavigationManager.Uri);
+        if (Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query).TryGetValue("system", out var systemValue))
+        {
+            _filterSystem = systemValue.ToString();
+        }
+
+        // Load all by default
+        await LoadData();
+    }
+
+    private async Task ApplyFilter()
+    {
+        _page = 1;
+        await LoadData();
+    }
+
+    private async Task ClearFilter()
+    {
+        _filterSystem = "";
+        _filterType = "";
+        _filterStatus = "";
+        _filterCorrelationId = "";
+        _page = 1;
+        await LoadData();
+    }
+
+    private async Task LoadData()
+    {
+        _loading = true;
+        try
+        {
+            // If no system selected, query first system or use empty to get all
+            var system = string.IsNullOrEmpty(_filterSystem)
+                ? (_systems.FirstOrDefault() ?? "")
+                : _filterSystem;
+
+            if (string.IsNullOrEmpty(system))
+            {
+                _result = null;
+                return;
+            }
+
+            _result = await SchedulerService.QueryAsync(
+                system,
+                string.IsNullOrWhiteSpace(_filterType) ? null : _filterType.Trim(),
+                string.IsNullOrWhiteSpace(_filterStatus) ? null : _filterStatus,
+                string.IsNullOrWhiteSpace(_filterCorrelationId) ? null : _filterCorrelationId.Trim(),
+                _page,
+                PageSize);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task PreviousPage() { if (_page > 1) { _page--; await LoadData(); } }
+    private async Task NextPage() { if (_result is not null && _page < _result.TotalPages) { _page++; await LoadData(); } }
+
+    private void NavigateToDetail(Guid id) => NavigationManager.NavigateTo($"/schedules/{id}");
+
+    private async Task CancelSchedule(Guid id) { await SchedulerService.CancelAsync(id); await LoadData(); }
+    private async Task TriggerSchedule(Guid id) { await SchedulerService.ManualTriggerAsync(id, "UI"); await LoadData(); }
+
+    private static string GetStatusBadgeClass(string status) => status switch
+    {
+        "Active" => "badge-active",
+        "Ready" => "badge-ready",
+        "Executing" => "badge-executing",
+        "Completed" => "badge-completed",
+        "Cancelled" => "badge-cancelled",
+        "Expired" => "badge-expired",
+        "Failed" => "badge-failed",
+        _ => "badge-cancelled"
+    };
+}

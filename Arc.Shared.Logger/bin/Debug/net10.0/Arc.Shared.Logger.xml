@@ -1,0 +1,620 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>Arc.Shared.Logger</name>
+    </assembly>
+    <members>
+        <member name="T:Arc.Shared.Log.ArcLog">
+            <summary>
+            ArcLog Class - Static convenience methods for logging
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.ArcLog.LogInfo(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            ArcLog Log Info
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ArcLog.LogDebug(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            ArcLog Log Debug
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ArcLog.LogWarning(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            ArcLog Log Warning
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ArcLog.LogError(System.String)">
+            <summary>
+            ArcLog Log Error
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ArcLog.LogError(System.Exception,System.String)">
+            <summary>
+            ArcLog Log Error
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ArcLog.LogFatal(System.String)">
+            <summary>
+            ArcLog Log Fatal
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ArcLog.LogFatal(System.Exception,System.String)">
+            <summary>
+            ArcLog Log Fatal
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ArcLog.FlushAndClose">
+            <summary>
+            ArcLog Flush And Close
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.ArcLog.FushAndClose">
+            <summary>
+            ArcLog Flush And Close (Deprecated - use FlushAndClose instead)
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Log.Enums.AppInsightsLogLevel">
+            <summary>
+            Application Insights Log Level
+            </summary>
+        </member>
+        <member name="F:Arc.Shared.Log.Enums.AppInsightsLogLevel.Debug">
+            <summary>
+            Debug Log Level
+            </summary>
+        </member>
+        <member name="F:Arc.Shared.Log.Enums.AppInsightsLogLevel.Information">
+            <summary>
+            Information Log Level
+            </summary>
+        </member>
+        <member name="F:Arc.Shared.Log.Enums.AppInsightsLogLevel.Warning">
+            <summary>
+            Warning Log Level
+            </summary>
+        </member>
+        <member name="F:Arc.Shared.Log.Enums.AppInsightsLogLevel.Error">
+            <summary>
+            Error Log Level
+            </summary>
+        </member>
+        <member name="F:Arc.Shared.Log.Enums.AppInsightsLogLevel.Fatal">
+            <summary>
+            Fatal Log Level
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Log.Enums.LoggerType">
+            <summary>
+            Log Type
+            </summary>
+        </member>
+        <member name="F:Arc.Shared.Log.Enums.LoggerType.Serilog">
+            <summary>
+            Serilog
+            </summary>
+        </member>
+        <member name="F:Arc.Shared.Log.Enums.LoggerType.AzureAppInsightLog">
+            <summary>
+            Azure App Insight Log
+            </summary>
+        </member>
+        <member name="F:Arc.Shared.Log.Enums.LoggerType.MongoDbLog">
+            <summary>
+            Mongo Db Log
+            </summary>
+        </member>
+        <member name="F:Arc.Shared.Log.Enums.LoggerType.CloudWatchLog">
+            <summary>
+            AWS CloudWatch Log
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Log.Enums.LoggerModel">
+            <summary>
+            Logger Model
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Enums.LoggerModel.ServiceName">
+            <summary>
+            Service Name
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Enums.LoggerModel.LoggerType">
+            <summary>
+            Logger Type
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Enums.LoggerModel.SeriLogSettingsJsonFileName">
+            <summary>
+            SeriLog Settings Json File Name
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Enums.LoggerModel.AzureAppInsightConnectionString">
+            <summary>
+            Azure App Insight Connection String
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Enums.LoggerModel.MongoDbSettingsJsonFileName">
+            <summary>
+            Mongo Db Settings Json File Name
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Enums.LoggerModel.SamplingPercentage">
+            <summary>
+            Sampling Percentage
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Log.Extensions.LoggerDependency">
+            <summary>
+            Arc Logger Dependency
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.Extensions.LoggerDependency.AddArcLogger(Microsoft.Extensions.DependencyInjection.IServiceCollection)">
+            <summary>
+            Add Arc logger dependency
+            </summary>
+            <param name="services"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.Extensions.LoggerDependency.AddArcApplicationTelemetry(Microsoft.Extensions.DependencyInjection.IServiceCollection,Microsoft.Extensions.Configuration.IConfiguration)">
+            <summary>
+            Add Arc application telemetry
+            </summary>
+            <param name="services"></param>
+            <param name="configuration"></param>
+            <exception cref="T:System.Exception"></exception>
+        </member>
+        <member name="T:Arc.Shared.Log.ILogger">
+            <summary>
+            ILogger Interface
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.ILogger.LogRequestInfo(Microsoft.AspNetCore.Http.HttpRequest)">
+            <summary>
+            Log Request Info
+            </summary>
+            <param name="httpRequest"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ILogger.LogInfo(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            Log Info
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ILogger.LogDebug(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            Log Debug
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ILogger.LogWarning(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            Log Warning
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ILogger.LogFatal(System.String)">
+            <summary>
+            Log Fatal
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ILogger.LogFatal(System.Exception,System.String)">
+            <summary>
+            Log Fatal
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ILogger.LogError(System.String)">
+            <summary>
+            Log Error
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.ILogger.LogError(System.Exception,System.String)">
+            <summary>
+            Log Error
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="T:Arc.Shared.Log.InitializeLogger">
+            <summary>
+            Initialize Logger
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.InitializeLogger.LoggerType">
+            <summary>
+            Logger Type
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.InitializeLogger.LogLevel">
+            <summary>
+            Log Level
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.InitializeLogger.Init(Arc.Shared.Log.Enums.LoggerModel,Microsoft.Extensions.Configuration.IConfiguration)">
+            <summary>
+            Init Method
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.InitializeLogger.InitFunction(Microsoft.Azure.Functions.Extensions.DependencyInjection.IFunctionsHostBuilder,Arc.Shared.Log.Enums.LoggerModel,Microsoft.Extensions.Configuration.IConfiguration)">
+            <summary>
+            Init Function Method
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.InitializeLogger.UseLogRequestInfo(Microsoft.AspNetCore.Builder.IApplicationBuilder,Arc.Shared.Log.ILogger)">
+            <summary>
+            Use Log Request Info Method
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Log.Logger">
+            <summary>
+            Logger Class
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.Logger.LogRequestInfo(Microsoft.AspNetCore.Http.HttpRequest)">
+            <summary>
+            Log Request Info
+            </summary>
+            <param name="httpRequest"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.Logger.LogInfo(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            Log Info
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.Logger.LogDebug(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            Log Debug
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.Logger.LogWarning(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            Log Warning
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.Logger.LogFatal(System.String)">
+            <summary>
+            Log Fatal
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.Logger.LogFatal(System.Exception,System.String)">
+            <summary>
+            Log Fatal
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.Logger.LogError(System.String)">
+            <summary>
+            Log Error
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.Logger.LogError(System.Exception,System.String)">
+            <summary>
+            Log Error
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="T:Arc.Shared.Log.LogTypes.AzureAppInsightLog">
+            <summary>
+            AzureAppInsightLog Class
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.AzureAppInsightLog.LogInfo(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            AzureAppInsightLog Log Info
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.AzureAppInsightLog.LogDebug(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            AzureAppInsightLog Log Debug
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.AzureAppInsightLog.LogWarning(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            AzureAppInsightLog Log Warning
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.AzureAppInsightLog.LogFatal(System.String)">
+            <summary>
+            AzureAppInsightLog Log Fatal
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.AzureAppInsightLog.LogFatal(System.Exception,System.String)">
+            <summary>
+            AzureAppInsightLog Log Fatal
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.AzureAppInsightLog.LogError(System.String)">
+            <summary>
+            AzureAppInsightLog Log Error
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.AzureAppInsightLog.LogError(System.Exception,System.String)">
+            <summary>
+            AzureAppInsightLog Log Error
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="T:Arc.Shared.Log.LogTypes.CloudWatchLog">
+            <summary>
+            CloudWatch Log Class
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.CloudWatchLog.LogInfo(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            CloudWatch Log Info
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.CloudWatchLog.LogDebug(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            CloudWatch Log Debug
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.CloudWatchLog.LogWarning(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            CloudWatch Log Warning
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.CloudWatchLog.LogFatal(System.String)">
+            <summary>
+            CloudWatch Log Fatal
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.CloudWatchLog.LogFatal(System.Exception,System.String)">
+            <summary>
+            CloudWatch Log Fatal
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.CloudWatchLog.LogError(System.String)">
+            <summary>
+            CloudWatch Log Error
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.CloudWatchLog.LogError(System.Exception,System.String)">
+            <summary>
+            CloudWatch Log Error
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.CloudWatchLog.Flush">
+            <summary>
+            Flush all buffered log events to CloudWatch
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.CloudWatchLog.FlushAsync">
+            <summary>
+            Flush all buffered log events to CloudWatch asynchronously
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Log.LogTypes.MongoDbLog">
+            <summary>
+            MongoDbLog Class
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.MongoDbLog.LogInfo(System.String)">
+            <summary>
+            MongoDbLog Log Info
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.MongoDbLog.LogDebug(System.String)">
+            <summary>
+            MongoDbLog Log Debug
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.MongoDbLog.LogWarning(System.String)">
+            <summary>
+            MongoDbLog Log Warning
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.MongoDbLog.LogFatal(System.String)">
+            <summary>
+            MongoDbLog Log Fatal
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.MongoDbLog.LogFatal(System.Exception,System.String)">
+            <summary>
+            MongoDbLog Log Fatal
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.MongoDbLog.LogError(System.String)">
+            <summary>
+            MongoDbLog Log Error
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.MongoDbLog.LogError(System.Exception,System.String)">
+            <summary>
+            MongoDbLog Log Error
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="T:Arc.Shared.Log.LogTypes.SeriLog">
+            <summary>
+            SeriLog Class
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.SeriLog.LogInfo(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            SeriLog Log Info
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.SeriLog.LogDebug(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            SeriLog Log Debug
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.SeriLog.LogWarning(System.String,System.Collections.Generic.Dictionary{System.String,System.String})">
+            <summary>
+            SeriLog Log Warning
+            </summary>
+            <param name="message"></param>
+            <param name="customProperties"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.SeriLog.LogFatal(System.String)">
+            <summary>
+            SeriLog Log Fatal
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.SeriLog.LogFatal(System.Exception,System.String)">
+            <summary>
+            SeriLog Log Fatal
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.SeriLog.LogError(System.String)">
+            <summary>
+            SeriLog Log Error
+            </summary>
+            <param name="message"></param>
+        </member>
+        <member name="M:Arc.Shared.Log.LogTypes.SeriLog.LogError(System.Exception,System.String)">
+            <summary>
+            SeriLog Log Error
+            </summary>
+            <param name="exception"></param>
+            <param name="message"></param>
+        </member>
+        <member name="T:Arc.Shared.Log.Models.ApplicationTelemetryConfig">
+            <summary>
+            Application Telemetry Config Model
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.ApplicationTelemetryConfig.ConnectionString">
+            <summary>
+            Connection String
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.ApplicationTelemetryConfig.EnableQuickPulseMetricStream">
+            <summary>
+            Enable Quick Pulse Metric Stream
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.ApplicationTelemetryConfig.AdaptiveSampling">
+            <summary>
+            Adaptive Sampling
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Log.Models.AdaptiveSampling">
+            <summary>
+            Adaptive Sampling Model
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.AdaptiveSampling.Enable">
+            <summary>
+            Enable
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.AdaptiveSampling.SamplingPercentage">
+            <summary>
+            Sampling Percentage
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Log.Models.AwsConfig">
+            <summary>
+            AWS Configuration Model
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.AwsConfig.Logging">
+            <summary>
+            AWS Logging Configuration
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.AwsConfig.Profile">
+            <summary>
+            AWS Profile Name (e.g., "default")
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.AwsConfig.AccessKeyId">
+            <summary>
+            AWS Access Key ID (optional - uses default credentials chain if not provided)
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.AwsConfig.SecretAccessKey">
+            <summary>
+            AWS Secret Access Key (optional - uses default credentials chain if not provided)
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Log.Models.AwsLoggingConfig">
+            <summary>
+            AWS Logging Configuration Model
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.AwsLoggingConfig.LogGroup">
+            <summary>
+            CloudWatch Log Group Name (e.g., "/aws/EventDetectionService/dev")
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.AwsLoggingConfig.Region">
+            <summary>
+            AWS Region (e.g., "us-east-1")
+            </summary>
+        </member>
+        <member name="P:Arc.Shared.Log.Models.AwsLoggingConfig.Enabled">
+            <summary>
+            Enable/Disable AWS CloudWatch logging
+            </summary>
+        </member>
+    </members>
+</doc>

@@ -1,0 +1,810 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Arc.Shared.Scheduler — Product Overview</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            color: #1e293b;
+            background: #ffffff;
+            line-height: 1.7;
+            font-size: 17px;
+        }
+
+        .container {
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 0 32px;
+        }
+
+        /* Header */
+        .hero {
+            background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+            color: #ffffff;
+            padding: 64px 0 56px;
+            text-align: center;
+        }
+
+        .hero h1 {
+            font-size: 42px;
+            font-weight: 700;
+            letter-spacing: -0.5px;
+            margin-bottom: 8px;
+        }
+
+        .hero .subtitle {
+            font-size: 20px;
+            font-weight: 400;
+            opacity: 0.9;
+            margin-bottom: 28px;
+        }
+
+        .hero p {
+            font-size: 17px;
+            max-width: 680px;
+            margin: 0 auto;
+            opacity: 0.85;
+            line-height: 1.8;
+        }
+
+        /* Sections */
+        section {
+            padding: 56px 0;
+            border-bottom: 1px solid #e2e8f0;
+        }
+
+        section:last-of-type {
+            border-bottom: none;
+        }
+
+        h2 {
+            font-size: 28px;
+            font-weight: 700;
+            color: #1e293b;
+            margin-bottom: 28px;
+            letter-spacing: -0.3px;
+        }
+
+        h3 {
+            font-size: 18px;
+            font-weight: 600;
+            color: #1e293b;
+            margin-bottom: 6px;
+        }
+
+        /* What It Does — icon list */
+        .capability-list {
+            list-style: none;
+            display: grid;
+            gap: 16px;
+        }
+
+        .capability-list li {
+            display: flex;
+            align-items: flex-start;
+            gap: 14px;
+            font-size: 17px;
+        }
+
+        .capability-list .icon {
+            font-size: 24px;
+            flex-shrink: 0;
+            width: 36px;
+            text-align: center;
+            line-height: 1.5;
+        }
+
+        /* Feature Cards — 2-col grid */
+        .feature-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+
+        .feature-card {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 24px;
+        }
+
+        .feature-card .card-icon {
+            font-size: 28px;
+            margin-bottom: 10px;
+        }
+
+        .feature-card h3 {
+            margin-bottom: 8px;
+        }
+
+        .feature-card p {
+            font-size: 15px;
+            color: #475569;
+            line-height: 1.6;
+        }
+
+        /* Flow Steps */
+        .flow-steps {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            margin-top: 8px;
+        }
+
+        .flow-step {
+            display: flex;
+            align-items: flex-start;
+            gap: 18px;
+        }
+
+        .step-number {
+            width: 38px;
+            height: 38px;
+            background: #2563eb;
+            color: #fff;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            font-size: 16px;
+            flex-shrink: 0;
+        }
+
+        .step-text {
+            padding-top: 6px;
+            font-size: 17px;
+        }
+
+        /* SVG diagrams */
+        .diagram-wrapper {
+            margin: 32px 0 0;
+            text-align: center;
+        }
+
+        .diagram-wrapper svg {
+            max-width: 100%;
+            height: auto;
+        }
+
+        /* State pills */
+        .state-flow {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 10px;
+            margin-top: 16px;
+            justify-content: center;
+        }
+
+        .pill {
+            display: inline-block;
+            padding: 8px 20px;
+            border-radius: 50px;
+            font-size: 14px;
+            font-weight: 600;
+            color: #fff;
+        }
+
+        .pill.active   { background: #2563eb; }
+        .pill.ready     { background: #7c3aed; }
+        .pill.executing { background: #d97706; }
+        .pill.completed { background: #059669; }
+        .pill.cancelled { background: #64748b; }
+        .pill.expired   { background: #94a3b8; }
+        .pill.failed    { background: #dc2626; }
+
+        .arrow {
+            font-size: 20px;
+            color: #94a3b8;
+            font-weight: 700;
+        }
+
+        .state-branch {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            justify-content: center;
+            margin-top: 12px;
+        }
+
+        .branch-label {
+            font-size: 13px;
+            color: #64748b;
+            margin-right: 4px;
+        }
+
+        /* Big number cards */
+        .metric-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 20px;
+        }
+
+        .metric-card {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 28px 20px;
+            text-align: center;
+        }
+
+        .metric-card .big-number {
+            font-size: 36px;
+            font-weight: 800;
+            color: #2563eb;
+            line-height: 1.1;
+        }
+
+        .metric-card .metric-label {
+            font-size: 14px;
+            color: #64748b;
+            margin-top: 6px;
+        }
+
+        /* Integration Steps */
+        .integration-steps {
+            display: flex;
+            gap: 20px;
+            margin-top: 8px;
+        }
+
+        .int-step {
+            flex: 1;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 10px;
+            padding: 28px 20px;
+            text-align: center;
+        }
+
+        .int-step .int-num {
+            width: 42px;
+            height: 42px;
+            background: #2563eb;
+            color: #fff;
+            border-radius: 50%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            font-size: 18px;
+            margin-bottom: 12px;
+        }
+
+        .int-step h3 {
+            margin-bottom: 6px;
+        }
+
+        .int-step p {
+            font-size: 14px;
+            color: #64748b;
+        }
+
+        .integration-tagline {
+            text-align: center;
+            font-size: 18px;
+            font-weight: 600;
+            color: #059669;
+            margin-top: 28px;
+        }
+
+        /* Dashboard preview */
+        .dashboard-features {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+            margin-bottom: 20px;
+        }
+
+        .dash-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            font-size: 16px;
+        }
+
+        .dash-item .icon {
+            font-size: 22px;
+            flex-shrink: 0;
+        }
+
+        .dash-note {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 14px 20px;
+            font-size: 14px;
+            color: #64748b;
+            text-align: center;
+        }
+
+        /* Simple table */
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 8px;
+        }
+
+        table th,
+        table td {
+            text-align: left;
+            padding: 12px 16px;
+            border-bottom: 1px solid #e2e8f0;
+            font-size: 16px;
+        }
+
+        table th {
+            font-weight: 600;
+            color: #475569;
+            background: #f8fafc;
+        }
+
+        table td:first-child {
+            font-weight: 600;
+            width: 180px;
+        }
+
+        .no-dep {
+            color: #059669;
+            font-weight: 600;
+        }
+
+        /* Checklist */
+        .checklist {
+            list-style: none;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px 24px;
+        }
+
+        .checklist li {
+            font-size: 16px;
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+        }
+
+        .check {
+            color: #059669;
+            font-size: 20px;
+            flex-shrink: 0;
+            line-height: 1.5;
+        }
+
+        /* Doc links */
+        .doc-links {
+            display: grid;
+            gap: 12px;
+        }
+
+        .doc-link {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 14px 20px;
+            text-decoration: none;
+            color: #1e293b;
+            transition: border-color 0.15s;
+        }
+
+        .doc-link:hover {
+            border-color: #2563eb;
+        }
+
+        .doc-link .doc-icon {
+            font-size: 22px;
+        }
+
+        .doc-link .doc-name {
+            font-weight: 600;
+            color: #2563eb;
+        }
+
+        .doc-link .doc-desc {
+            font-size: 14px;
+            color: #64748b;
+        }
+
+        /* Footer */
+        footer {
+            text-align: center;
+            padding: 40px 0;
+            font-size: 14px;
+            color: #94a3b8;
+            border-top: 1px solid #e2e8f0;
+        }
+
+        /* Print */
+        @media print {
+            .hero { background: #2563eb !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+            section { page-break-inside: avoid; }
+            body { font-size: 14px; }
+        }
+
+        @media (max-width: 640px) {
+            .feature-grid,
+            .metric-grid,
+            .dashboard-features,
+            .checklist { grid-template-columns: 1fr; }
+            .integration-steps { flex-direction: column; }
+            .hero h1 { font-size: 32px; }
+        }
+    </style>
+</head>
+<body>
+
+<!-- 1. Header -->
+<header class="hero">
+    <div class="container">
+        <h1>Arc.Shared.Scheduler</h1>
+        <div class="subtitle">Intelligent Job Scheduling for Microservices</div>
+        <p>A shared scheduling engine that lets any Arc microservice schedule tasks to run at specific times or on recurring intervals. It handles timing, retries, tracking, and monitoring — so your services can focus on business logic instead of clock-watching.</p>
+    </div>
+</header>
+
+<main class="container">
+
+    <!-- 2. What It Does -->
+    <section>
+        <h2>What It Does</h2>
+        <ul class="capability-list">
+            <li><span class="icon">&#x23F0;</span><span>Schedule any task to run at a specific date and time</span></li>
+            <li><span class="icon">&#x1F501;</span><span>Run tasks repeatedly &mdash; every few minutes, hourly, daily, or weekly</span></li>
+            <li><span class="icon">&#x270F;&#xFE0F;</span><span>Cancel or modify schedules at any time, even while they are waiting</span></li>
+            <li><span class="icon">&#x1F4CB;</span><span>Track every execution with a full audit trail &mdash; who, when, outcome</span></li>
+            <li><span class="icon">&#x1F4CA;</span><span>Dashboard UI to monitor schedules, stats, and execution history in real time</span></li>
+            <li><span class="icon">&#x1F310;</span><span>Works across multiple services &mdash; EDS, DDS, billing, and more &mdash; from one shared database</span></li>
+        </ul>
+    </section>
+
+    <!-- 3. Key Features -->
+    <section>
+        <h2>Key Features</h2>
+        <div class="feature-grid">
+            <div class="feature-card">
+                <div class="card-icon">&#x1F3AF;</div>
+                <h3>One-Shot Scheduling</h3>
+                <p>Schedule a task for a specific date and time. It fires once, runs your handler, and completes. Perfect for reminders, delayed actions, and future events.</p>
+            </div>
+            <div class="feature-card">
+                <div class="card-icon">&#x1F504;</div>
+                <h3>Recurring Schedules</h3>
+                <p>Set tasks to repeat every N minutes, hours, or days. The scheduler automatically calculates the next fire time after each execution.</p>
+            </div>
+            <div class="feature-card">
+                <div class="card-icon">&#x1F3E2;</div>
+                <h3>Multi-System Support</h3>
+                <p>Each service (EDS, DDS, billing) has fully isolated schedules. One shared database, complete separation per system. No cross-talk.</p>
+            </div>
+            <div class="feature-card">
+                <div class="card-icon">&#x26A1;</div>
+                <h3>In-Process Handlers</h3>
+                <p>Handlers run inside your service &mdash; no HTTP overhead, no external message broker, maximum performance and simplicity.</p>
+            </div>
+            <div class="feature-card">
+                <div class="card-icon">&#x1F9E0;</div>
+                <h3>Auto-Detection</h3>
+                <p>Automatically detects PostgreSQL capabilities (pg_cron) and configures itself. Zero manual setup required on any environment.</p>
+            </div>
+            <div class="feature-card">
+                <div class="card-icon">&#x1F4BB;</div>
+                <h3>Dashboard UI</h3>
+                <p>Real-time Blazor dashboard showing live stats, schedule list, execution history, and system overview at a glance.</p>
+            </div>
+            <div class="feature-card">
+                <div class="card-icon">&#x1F6E1;&#xFE0F;</div>
+                <h3>Fault Tolerance</h3>
+                <p>3-layer scheduling ensures schedules fire even during outages. Stuck jobs are detected and auto-recovered without manual intervention.</p>
+            </div>
+            <div class="feature-card">
+                <div class="card-icon">&#x1F512;</div>
+                <h3>Idempotency</h3>
+                <p>Duplicate schedule requests are safely rejected. No risk of double-processing, even under high load or retry scenarios.</p>
+            </div>
+        </div>
+    </section>
+
+    <!-- 4. How It Works -->
+    <section>
+        <h2>How It Works</h2>
+        <div class="flow-steps">
+            <div class="flow-step">
+                <div class="step-number">1</div>
+                <div class="step-text">Your service creates a schedule &mdash; for example, "Send this email in 2 hours"</div>
+            </div>
+            <div class="flow-step">
+                <div class="step-number">2</div>
+                <div class="step-text">The scheduler stores the request in the database and waits</div>
+            </div>
+            <div class="flow-step">
+                <div class="step-number">3</div>
+                <div class="step-text">When the scheduled time arrives, it fires automatically</div>
+            </div>
+            <div class="flow-step">
+                <div class="step-number">4</div>
+                <div class="step-text">Your handler code runs inside your service &mdash; fast, local, no network hops</div>
+            </div>
+            <div class="flow-step">
+                <div class="step-number">5</div>
+                <div class="step-text">The result (success or failure) is recorded in the audit trail</div>
+            </div>
+            <div class="flow-step">
+                <div class="step-number">6</div>
+                <div class="step-text">For recurring tasks, the next fire time is calculated and the cycle repeats</div>
+            </div>
+        </div>
+
+        <div class="diagram-wrapper">
+            <svg viewBox="0 0 800 120" xmlns="http://www.w3.org/2000/svg" style="max-width:760px;">
+                <defs>
+                    <marker id="arrowBlue" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#2563eb"/></marker>
+                </defs>
+                <!-- Boxes -->
+                <rect x="0" y="30" width="130" height="54" rx="8" fill="#f8fafc" stroke="#2563eb" stroke-width="1.5"/>
+                <text x="65" y="62" text-anchor="middle" font-size="13" font-weight="600" fill="#1e293b">Your Service</text>
+                <line x1="130" y1="57" x2="178" y2="57" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+
+                <rect x="180" y="30" width="130" height="54" rx="8" fill="#2563eb" stroke="#2563eb" stroke-width="1.5"/>
+                <text x="245" y="55" text-anchor="middle" font-size="13" font-weight="600" fill="#fff">Scheduler</text>
+                <text x="245" y="70" text-anchor="middle" font-size="11" fill="#bfdbfe">stores &amp; waits</text>
+                <line x1="310" y1="57" x2="358" y2="57" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+
+                <rect x="360" y="30" width="130" height="54" rx="8" fill="#f8fafc" stroke="#d97706" stroke-width="1.5"/>
+                <text x="425" y="55" text-anchor="middle" font-size="13" font-weight="600" fill="#1e293b">Time Fires</text>
+                <text x="425" y="70" text-anchor="middle" font-size="11" fill="#64748b">handler runs</text>
+                <line x1="490" y1="57" x2="538" y2="57" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+
+                <rect x="540" y="30" width="130" height="54" rx="8" fill="#f8fafc" stroke="#059669" stroke-width="1.5"/>
+                <text x="605" y="55" text-anchor="middle" font-size="13" font-weight="600" fill="#1e293b">Result Logged</text>
+                <text x="605" y="70" text-anchor="middle" font-size="11" fill="#64748b">audit trail</text>
+
+                <!-- Recurring loop arrow -->
+                <path d="M670,57 Q740,57 740,10 Q740,-20 425,-20 Q180,-20 180,30" fill="none" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrowBlue)"/>
+                <text x="480" y="0" text-anchor="middle" font-size="11" fill="#64748b">recurring &rarr; next fire time</text>
+            </svg>
+        </div>
+    </section>
+
+    <!-- 5. Architecture at a Glance -->
+    <section>
+        <h2>Architecture at a Glance</h2>
+        <div class="diagram-wrapper">
+            <svg viewBox="0 0 800 340" xmlns="http://www.w3.org/2000/svg" style="max-width:760px;">
+                <defs>
+                    <marker id="arrowGray" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#64748b"/></marker>
+                </defs>
+
+                <!-- Services row -->
+                <rect x="20" y="20" width="200" height="100" rx="10" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+                <text x="120" y="48" text-anchor="middle" font-size="14" font-weight="700" fill="#1e293b">EDS</text>
+                <rect x="50" y="60" width="140" height="36" rx="6" fill="#2563eb"/>
+                <text x="120" y="83" text-anchor="middle" font-size="11" font-weight="600" fill="#fff">Arc.Shared.Scheduler</text>
+
+                <rect x="260" y="20" width="200" height="100" rx="10" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+                <text x="360" y="48" text-anchor="middle" font-size="14" font-weight="700" fill="#1e293b">DDS</text>
+                <rect x="290" y="60" width="140" height="36" rx="6" fill="#2563eb"/>
+                <text x="360" y="83" text-anchor="middle" font-size="11" font-weight="600" fill="#fff">Arc.Shared.Scheduler</text>
+
+                <rect x="500" y="20" width="200" height="100" rx="10" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+                <text x="600" y="48" text-anchor="middle" font-size="14" font-weight="700" fill="#1e293b">Billing</text>
+                <rect x="530" y="60" width="140" height="36" rx="6" fill="#2563eb"/>
+                <text x="600" y="83" text-anchor="middle" font-size="11" font-weight="600" fill="#fff">Arc.Shared.Scheduler</text>
+
+                <!-- Lines to DB -->
+                <line x1="120" y1="120" x2="360" y2="210" stroke="#64748b" stroke-width="1.2" marker-end="url(#arrowGray)"/>
+                <line x1="360" y1="120" x2="360" y2="210" stroke="#64748b" stroke-width="1.2" marker-end="url(#arrowGray)"/>
+                <line x1="600" y1="120" x2="360" y2="210" stroke="#64748b" stroke-width="1.2" marker-end="url(#arrowGray)"/>
+
+                <!-- Database -->
+                <rect x="260" y="210" width="200" height="70" rx="10" fill="#059669" stroke="#059669" stroke-width="1.5"/>
+                <text x="360" y="245" text-anchor="middle" font-size="15" font-weight="700" fill="#fff">scheduler_db</text>
+                <text x="360" y="265" text-anchor="middle" font-size="12" fill="#bbf7d0">PostgreSQL</text>
+
+                <!-- Dashboard -->
+                <rect x="580" y="220" width="180" height="56" rx="10" fill="#f8fafc" stroke="#2563eb" stroke-width="1.5"/>
+                <text x="670" y="248" text-anchor="middle" font-size="13" font-weight="600" fill="#2563eb">Dashboard UI</text>
+                <text x="670" y="265" text-anchor="middle" font-size="11" fill="#64748b">Blazor Server</text>
+                <line x1="580" y1="248" x2="462" y2="248" stroke="#64748b" stroke-width="1.2" marker-end="url(#arrowGray)"/>
+            </svg>
+        </div>
+    </section>
+
+    <!-- 6. Schedule States -->
+    <section>
+        <h2>Schedule States</h2>
+        <p style="margin-bottom:20px;">Every schedule moves through a clear lifecycle. The main path is shown first, with possible alternate outcomes below.</p>
+        <div class="state-flow">
+            <span class="pill active">Active</span>
+            <span class="arrow">&rarr;</span>
+            <span class="pill ready">Ready</span>
+            <span class="arrow">&rarr;</span>
+            <span class="pill executing">Executing</span>
+            <span class="arrow">&rarr;</span>
+            <span class="pill completed">Completed</span>
+        </div>
+        <div class="state-branch">
+            <span class="branch-label">Alternate outcomes:</span>
+            <span class="pill cancelled">Cancelled</span>
+            <span class="pill expired">Expired</span>
+            <span class="pill failed">Failed</span>
+        </div>
+    </section>
+
+    <!-- 7. Performance Highlights -->
+    <section>
+        <h2>Performance Highlights</h2>
+        <div class="metric-grid">
+            <div class="metric-card">
+                <div class="big-number">&lt; 1 sec</div>
+                <div class="metric-label">Schedule firing accuracy</div>
+            </div>
+            <div class="metric-card">
+                <div class="big-number">5</div>
+                <div class="metric-label">DB calls per schedule lifecycle</div>
+            </div>
+            <div class="metric-card">
+                <div class="big-number">237K+</div>
+                <div class="metric-label">Schedules per hour (single instance)</div>
+            </div>
+            <div class="metric-card">
+                <div class="big-number">Zero</div>
+                <div class="metric-label">External dependencies beyond PostgreSQL</div>
+            </div>
+            <div class="metric-card">
+                <div class="big-number">Auto</div>
+                <div class="metric-label">Recovery from failures</div>
+            </div>
+        </div>
+    </section>
+
+    <!-- 8. Integration Effort -->
+    <section>
+        <h2>Integration Effort</h2>
+        <div class="integration-steps">
+            <div class="int-step">
+                <div class="int-num">1</div>
+                <h3>Add the Package</h3>
+                <p>Add the Arc.Shared.Scheduler package reference to your project</p>
+            </div>
+            <div class="int-step">
+                <div class="int-num">2</div>
+                <h3>Register (3 Lines)</h3>
+                <p>Register the scheduler in Program.cs &mdash; just three lines of setup</p>
+            </div>
+            <div class="int-step">
+                <div class="int-num">3</div>
+                <h3>Write Your Handler</h3>
+                <p>Create one handler class that defines what happens when the schedule fires</p>
+            </div>
+        </div>
+        <div class="integration-tagline">That's it. No infrastructure to deploy. No services to manage.</div>
+    </section>
+
+    <!-- 9. Dashboard Preview -->
+    <section>
+        <h2>Dashboard Preview</h2>
+        <div class="dashboard-features">
+            <div class="dash-item">
+                <span class="icon">&#x1F4C8;</span>
+                <span>Live stats &mdash; Active, Ready, Completed, and Failed counts updated in real time</span>
+            </div>
+            <div class="dash-item">
+                <span class="icon">&#x1F50D;</span>
+                <span>Schedule list with filters, search, and status badges</span>
+            </div>
+            <div class="dash-item">
+                <span class="icon">&#x1F4C3;</span>
+                <span>Execution history showing duration, outcome, and error details</span>
+            </div>
+            <div class="dash-item">
+                <span class="icon">&#x1F3E0;</span>
+                <span>System overview cards for each registered service</span>
+            </div>
+            <div class="dash-item">
+                <span class="icon">&#x1F504;</span>
+                <span>Auto-refreshes every 5 seconds &mdash; no manual reload needed</span>
+            </div>
+        </div>
+        <div class="dash-note">Available at <strong>http://localhost:5200</strong> when running locally</div>
+    </section>
+
+    <!-- 10. Technology Stack -->
+    <section>
+        <h2>Technology Stack</h2>
+        <table>
+            <thead>
+                <tr><th>Component</th><th>Technology</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>Runtime</td><td>.NET 10</td></tr>
+                <tr><td>Database</td><td>PostgreSQL 16+</td></tr>
+                <tr><td>UI</td><td>Blazor Server</td></tr>
+                <tr><td>Hosting</td><td>AWS Fargate / Docker</td></tr>
+                <tr><td>Logging</td><td>CloudWatch</td></tr>
+                <tr>
+                    <td>Not Required</td>
+                    <td class="no-dep">No Redis, No RabbitMQ, No Kafka &mdash; just PostgreSQL</td>
+                </tr>
+            </tbody>
+        </table>
+    </section>
+
+    <!-- 11. What's Included -->
+    <section>
+        <h2>What's Included</h2>
+        <ul class="checklist">
+            <li><span class="check">&#x2705;</span><span>Shared scheduler library (Arc.Shared.Scheduler)</span></li>
+            <li><span class="check">&#x2705;</span><span>Dashboard UI (Arc.Shared.Scheduler.UI)</span></li>
+            <li><span class="check">&#x2705;</span><span>Example worker with sample handlers</span></li>
+            <li><span class="check">&#x2705;</span><span>39 unit tests + 30 integration tests</span></li>
+            <li><span class="check">&#x2705;</span><span>Docker Compose for local development</span></li>
+            <li><span class="check">&#x2705;</span><span>PostgreSQL with pg_cron (auto-configured)</span></li>
+            <li><span class="check">&#x2705;</span><span>Full documentation (5 docs)</span></li>
+            <li><span class="check">&#x2705;</span><span>Production-ready architecture</span></li>
+        </ul>
+    </section>
+
+    <!-- 12. Documentation -->
+    <section>
+        <h2>Documentation</h2>
+        <div class="doc-links">
+            <a href="team-guide.html" class="doc-link">
+                <span class="doc-icon">&#x1F4D8;</span>
+                <span>
+                    <span class="doc-name">team-guide.html</span><br>
+                    <span class="doc-desc">Complete Team Guide &mdash; 16 sections covering everything from setup to production</span>
+                </span>
+            </a>
+            <a href="shared-scheduler-architecture.html" class="doc-link">
+                <span class="doc-icon">&#x1F3D7;&#xFE0F;</span>
+                <span>
+                    <span class="doc-name">shared-scheduler-architecture.html</span><br>
+                    <span class="doc-desc">Architecture Document &mdash; system design, data flow, and component breakdown</span>
+                </span>
+            </a>
+            <a href="explainer.html" class="doc-link">
+                <span class="doc-icon">&#x1F4D6;</span>
+                <span>
+                    <span class="doc-name">explainer.html</span><br>
+                    <span class="doc-desc">Beginner's Guide &mdash; 22 sections explaining concepts from the ground up</span>
+                </span>
+            </a>
+            <a href="pg-cron-setup.html" class="doc-link">
+                <span class="doc-icon">&#x2699;&#xFE0F;</span>
+                <span>
+                    <span class="doc-name">pg-cron-setup.html</span><br>
+                    <span class="doc-desc">pg_cron Setup Guide &mdash; configuring PostgreSQL's built-in scheduler</span>
+                </span>
+            </a>
+            <a href="architecture.html" class="doc-link">
+                <span class="doc-icon">&#x1F4D0;</span>
+                <span>
+                    <span class="doc-name">architecture.html</span><br>
+                    <span class="doc-desc">Original Architecture Document</span>
+                </span>
+            </a>
+        </div>
+    </section>
+
+</main>
+
+<footer>
+    <div class="container">
+        Built with Arc.Shared.EfCore + Arc.Shared.Logger &nbsp;|&nbsp; PostgreSQL Only &nbsp;|&nbsp; .NET 10
+    </div>
+</footer>
+
+</body>
+</html>

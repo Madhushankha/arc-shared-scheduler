@@ -1,0 +1,52 @@
+services:
+  postgres:
+    build:
+      context: ./postgres-pgcron
+      dockerfile: Dockerfile
+    container_name: scheduler-postgres
+    environment:
+      POSTGRES_DB: scheduler_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: root
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    command: >
+      postgres
+      -c shared_preload_libraries=pg_cron
+      -c cron.database_name=scheduler_db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  scheduler-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: arc-scheduler-worker
+    environment:
+      ConnectionStrings__SchedulerDb: "Host=postgres;Port=5432;Database=scheduler_db;Username=postgres;Password=root"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  scheduler-ui:
+    build:
+      context: .
+      dockerfile: Dockerfile.ui
+    container_name: arc-scheduler-ui
+    ports:
+      - "5200:8080"
+    environment:
+      ConnectionStrings__SchedulerDb: "Host=postgres;Port=5432;Database=scheduler_db;Username=postgres;Password=root"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:

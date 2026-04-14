@@ -1,0 +1,201 @@
+@page "/executions"
+@rendermode InteractiveServer
+@using Arc.Shared.Scheduler.Services
+@using Arc.Shared.Scheduler.DTOs.Responses
+@using Arc.Shared.Scheduler.Infrastructure.Database
+@using Arc.Shared.Scheduler.Models.Enums
+@using Microsoft.EntityFrameworkCore
+@inject ISchedulerDbFactory DbFactory
+@inject ISchedulerStatsService StatsService
+@inject NavigationManager NavigationManager
+
+<PageTitle>Executions</PageTitle>
+
+<div class="page-header">
+    <h1>Executions</h1>
+    <p>Global execution log across all systems</p>
+</div>
+
+<!-- Filters -->
+<div class="filters-row">
+    <div class="form-group" style="min-width: 180px;">
+        <label>System</label>
+        <select @bind="_filterSystem" class="form-control">
+            <option value="">All Systems</option>
+            @foreach (var s in _systems)
+            {
+                <option value="@s">@s</option>
+            }
+        </select>
+    </div>
+    <div class="form-group" style="min-width: 180px;">
+        <label>Outcome</label>
+        <select @bind="_filterOutcome" class="form-control">
+            <option value="">All Outcomes</option>
+            <option value="Success">Success</option>
+            <option value="Error">Error</option>
+            <option value="Expired">Expired</option>
+        </select>
+    </div>
+    <div class="form-group" style="display: flex; gap: 8px; align-items: end; padding-bottom: 2px;">
+        <button class="btn btn-primary btn-sm" @onclick="ApplyFilter">
+            <span>Search</span>
+        </button>
+        <button class="btn btn-outline btn-sm" @onclick="ClearFilter">
+            <span>Clear</span>
+        </button>
+    </div>
+</div>
+
+@if (_loading)
+{
+    <div class="loading">
+        <div class="loading-spinner"></div>
+        <div>Loading executions...</div>
+    </div>
+}
+else if (_items.Count > 0)
+{
+    <div class="table-container">
+        <table>
+            <thead>
+                <tr>
+                    <th>Schedule</th>
+                    <th>System</th>
+                    <th>Type</th>
+                    <th>#</th>
+                    <th>Outcome</th>
+                    <th>Source</th>
+                    <th>Duration</th>
+                    <th>Executed At</th>
+                    <th>Error</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var item in _items)
+                {
+                    <tr>
+                        <td>
+                            <a href="/schedules/@item.ScheduleId" @onclick:preventDefault @onclick="() => NavigateToSchedule(item.ScheduleId)" style="font-family: var(--mono); font-size: 12px;">
+                                @item.ScheduleId.ToString()[..8]...
+                            </a>
+                        </td>
+                        <td><span class="mono" style="color: var(--accent);">@item.System</span></td>
+                        <td><span class="mono">@item.Type</span></td>
+                        <td style="text-align: center;">@item.ExecutionNumber</td>
+                        <td><span class="badge @GetOutcomeBadgeClass(item.Outcome)">@item.Outcome</span></td>
+                        <td><span class="badge badge-active" style="font-size: 10px;">@item.TriggerSource</span></td>
+                        <td style="text-align: right; font-family: monospace;">@(item.DurationMs?.ToString() ?? "—")<span style="color: var(--text-muted); font-size: 11px;">ms</span></td>
+                        <td style="white-space: nowrap;">@item.ExecutedAt.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                        <td style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--danger);" title="@item.ErrorMessage">@(item.ErrorMessage ?? "—")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+
+    <div class="pagination">
+        <button class="btn btn-outline btn-sm" disabled="@(_page <= 1)" @onclick="PreviousPage">Previous</button>
+        <span class="pagination-info">Page @_page of @_totalPages &middot; @_totalCount total</span>
+        <button class="btn btn-outline btn-sm" disabled="@(_page >= _totalPages)" @onclick="NextPage">Next</button>
+    </div>
+}
+else
+{
+    <div class="empty-state">
+        <div class="empty-state-icon">📊</div>
+        <div class="empty-state-text">No executions found</div>
+        <div class="empty-state-hint">Schedules haven't fired yet, or try adjusting filters</div>
+    </div>
+}
+
+@code {
+    private List<string> _systems = [];
+    private string _filterSystem = "";
+    private string _filterOutcome = "";
+    private int _page = 1;
+    private const int PageSize = 50;
+    private bool _loading = true;
+    private List<ExecutionRow> _items = [];
+    private int _totalCount;
+    private int _totalPages;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _systems = await StatsService.GetDistinctSystemsAsync();
+        await LoadData();
+    }
+
+    private async Task ApplyFilter() { _page = 1; await LoadData(); }
+
+    private async Task ClearFilter() { _filterSystem = ""; _filterOutcome = ""; _page = 1; await LoadData(); }
+
+    private async Task LoadData()
+    {
+        _loading = true;
+        try
+        {
+            using var uow = await DbFactory.BeginUnitOfWorkAsync();
+            var query = uow.ScheduleExecutions.GetAll()
+                .Include(e => e.Schedule)
+                .AsQueryable();
+
+            if (!string.IsNullOrEmpty(_filterSystem))
+                query = query.Where(e => e.Schedule.System == _filterSystem);
+
+            if (!string.IsNullOrEmpty(_filterOutcome) && Enum.TryParse<ExecutionOutcome>(_filterOutcome, true, out var outcome))
+                query = query.Where(e => e.Outcome == outcome);
+
+            _totalCount = query.Count();
+            _totalPages = Math.Max(1, (int)Math.Ceiling((double)_totalCount / PageSize));
+
+            _items = query
+                .OrderByDescending(e => e.ExecutedAt)
+                .Skip((_page - 1) * PageSize)
+                .Take(PageSize)
+                .Select(e => new ExecutionRow
+                {
+                    ScheduleId = e.ScheduleId,
+                    System = e.Schedule.System,
+                    Type = e.Schedule.Type,
+                    ExecutionNumber = e.ExecutionNumber,
+                    Outcome = e.Outcome.ToString(),
+                    TriggerSource = e.TriggerSource,
+                    DurationMs = e.DurationMs,
+                    ExecutedAt = e.ExecutedAt,
+                    ErrorMessage = e.ErrorMessage
+                })
+                .ToList();
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task PreviousPage() { if (_page > 1) { _page--; await LoadData(); } }
+    private async Task NextPage() { if (_page < _totalPages) { _page++; await LoadData(); } }
+
+    private void NavigateToSchedule(Guid id) => NavigationManager.NavigateTo($"/schedules/{id}");
+
+    private static string GetOutcomeBadgeClass(string outcome) => outcome switch
+    {
+        "Success" => "badge-completed",
+        "Error" => "badge-failed",
+        "Expired" => "badge-expired",
+        _ => "badge-cancelled"
+    };
+
+    private class ExecutionRow
+    {
+        public Guid ScheduleId { get; set; }
+        public string System { get; set; } = "";
+        public string Type { get; set; } = "";
+        public int ExecutionNumber { get; set; }
+        public string Outcome { get; set; } = "";
+        public string TriggerSource { get; set; } = "";
+        public int? DurationMs { get; set; }
+        public DateTimeOffset ExecutedAt { get; set; }
+        public string? ErrorMessage { get; set; }
+    }
+}

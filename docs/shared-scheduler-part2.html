@@ -1,0 +1,1580 @@
+<!-- ============================================================
+     SECTION 10: PostgreSQL Schema
+     ============================================================ -->
+<section id="schema">
+  <h2>10. PostgreSQL Schema</h2>
+
+  <h3>10.1 schedules Table</h3>
+  <div class="card highlight-blue">
+    <p>The <code>schedules</code> table is the central entity. Every service that embeds Arc.Shared.Scheduler writes to and reads from this shared table inside <code>scheduler_db</code>.</p>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Column</th>
+        <th>Type</th>
+        <th>Constraints</th>
+        <th>Purpose</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>id</td><td>UUID</td><td>PK, DEFAULT gen_random_uuid()</td><td>Unique schedule identifier</td></tr>
+      <tr><td>system</td><td>VARCHAR(64)</td><td>NOT NULL</td><td>Owning system (e.g. "eds", "dds")</td></tr>
+      <tr><td>type</td><td>VARCHAR(128)</td><td>NOT NULL</td><td>Handler type key (e.g. "flight_recheck")</td></tr>
+      <tr><td>status</td><td>INTEGER</td><td>NOT NULL DEFAULT 0</td><td>ScheduleStatus enum value</td></tr>
+      <tr><td>correlation_id</td><td>VARCHAR(256)</td><td>NULL</td><td>External correlation for tracing</td></tr>
+      <tr><td>idempotency_key</td><td>VARCHAR(512)</td><td>UNIQUE, NULL</td><td>Prevents duplicate schedule creation</td></tr>
+      <tr><td>payload</td><td>JSONB</td><td>NULL</td><td>Handler-specific data</td></tr>
+      <tr><td>trigger_at</td><td>TIMESTAMPTZ</td><td>NOT NULL</td><td>When the schedule should first fire</td></tr>
+      <tr><td>expires_at</td><td>TIMESTAMPTZ</td><td>NULL</td><td>Auto-cancel after this time</td></tr>
+      <tr><td>recurrence_expression</td><td>VARCHAR(128)</td><td>NULL</td><td>Cron expression for recurring schedules</td></tr>
+      <tr><td>retry_count</td><td>INTEGER</td><td>NOT NULL DEFAULT 0</td><td>Current retry attempt</td></tr>
+      <tr><td>max_retries</td><td>INTEGER</td><td>NOT NULL DEFAULT 3</td><td>Max retries before marking failed</td></tr>
+      <tr><td>last_fired_at</td><td>TIMESTAMPTZ</td><td>NULL</td><td>Timestamp of last execution</td></tr>
+      <tr><td>next_trigger_at</td><td>TIMESTAMPTZ</td><td>NULL</td><td>Computed next trigger for recurring</td></tr>
+      <tr><td>created_at</td><td>TIMESTAMPTZ</td><td>NOT NULL DEFAULT now()</td><td>Row creation timestamp</td></tr>
+      <tr><td>updated_at</td><td>TIMESTAMPTZ</td><td>NOT NULL DEFAULT now()</td><td>Last modification timestamp</td></tr>
+      <tr><td>version</td><td>INTEGER</td><td>NOT NULL DEFAULT 1</td><td>Optimistic concurrency token</td></tr>
+    </tbody>
+  </table>
+
+  <h3>10.2 schedule_executions Table</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Column</th>
+        <th>Type</th>
+        <th>Constraints</th>
+        <th>Purpose</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td>id</td><td>UUID</td><td>PK, DEFAULT gen_random_uuid()</td><td>Unique execution identifier</td></tr>
+      <tr><td>schedule_id</td><td>UUID</td><td>FK &rarr; schedules(id) ON DELETE CASCADE</td><td>Parent schedule</td></tr>
+      <tr><td>execution_number</td><td>INTEGER</td><td>NOT NULL</td><td>Sequential execution counter</td></tr>
+      <tr><td>outcome</td><td>INTEGER</td><td>NOT NULL</td><td>ExecutionOutcome enum value</td></tr>
+      <tr><td>executed_at</td><td>TIMESTAMPTZ</td><td>NOT NULL</td><td>When execution started</td></tr>
+      <tr><td>completed_at</td><td>TIMESTAMPTZ</td><td>NULL</td><td>When execution finished</td></tr>
+      <tr><td>duration_ms</td><td>INTEGER</td><td>NULL</td><td>Execution duration in milliseconds</td></tr>
+      <tr><td>trigger_source</td><td>VARCHAR(50)</td><td>NOT NULL</td><td>"timer", "pg_notify", "manual", "retry"</td></tr>
+      <tr><td>error_message</td><td>TEXT</td><td>NULL</td><td>Error details on failure</td></tr>
+      <tr><td>created_at</td><td>TIMESTAMPTZ</td><td>NOT NULL DEFAULT now()</td><td>Row creation timestamp</td></tr>
+    </tbody>
+  </table>
+
+  <h3>10.3 Schedule.cs Entity</h3>
+  <div class="code-label">Arc.Shared.Scheduler / Entities / Schedule.cs</div>
+  <pre>
+using System.Text.Json;
+
+namespace Arc.Shared.Scheduler.Entities;
+
+public class Schedule
+{
+    public Guid Id { get; set; }
+    public string System { get; set; } = string.Empty;
+    public string Type { get; set; } = string.Empty;
+    public ScheduleStatus Status { get; set; } = ScheduleStatus.Pending;
+    public string? CorrelationId { get; set; }
+    public string? IdempotencyKey { get; set; }
+    public JsonDocument? Payload { get; set; }
+    public DateTimeOffset TriggerAt { get; set; }
+    public DateTimeOffset? ExpiresAt { get; set; }
+    public string? RecurrenceExpression { get; set; }
+    public int RetryCount { get; set; }
+    public int MaxRetries { get; set; } = 3;
+    public DateTimeOffset? LastFiredAt { get; set; }
+    public DateTimeOffset? NextTriggerAt { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public int Version { get; set; } = 1;
+
+    // Navigation
+    public ICollection&lt;ScheduleExecution&gt; Executions { get; set; } = new List&lt;ScheduleExecution&gt;();
+
+    public bool IsRecurring =&gt; !string.IsNullOrEmpty(RecurrenceExpression);
+    public bool IsExpired =&gt; ExpiresAt.HasValue &amp;&amp; DateTimeOffset.UtcNow &gt; ExpiresAt.Value;
+    public bool HasRetriesRemaining =&gt; RetryCount &lt; MaxRetries;
+}
+  </pre>
+
+  <h3>10.4 ScheduleExecution.cs Entity</h3>
+  <div class="code-label">Arc.Shared.Scheduler / Entities / ScheduleExecution.cs</div>
+  <pre>
+namespace Arc.Shared.Scheduler.Entities;
+
+public class ScheduleExecution
+{
+    public Guid Id { get; set; }
+    public Guid ScheduleId { get; set; }
+    public int ExecutionNumber { get; set; }
+    public ExecutionOutcome Outcome { get; set; }
+    public DateTimeOffset ExecutedAt { get; set; }
+    public DateTimeOffset? CompletedAt { get; set; }
+    public int? DurationMs { get; set; }
+    public string TriggerSource { get; set; } = "timer";
+    public string? ErrorMessage { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    // Navigation
+    public Schedule Schedule { get; set; } = null!;
+}
+  </pre>
+
+  <h3>10.5 Enums</h3>
+  <div class="code-label">Arc.Shared.Scheduler / Entities / ScheduleStatus.cs</div>
+  <pre>
+namespace Arc.Shared.Scheduler.Entities;
+
+public enum ScheduleStatus
+{
+    Pending = 0,       // Created, waiting for trigger_at
+    Ready = 1,         // trigger_at reached, eligible to fire
+    Claimed = 2,       // Claimed by a service instance, executing
+    Completed = 3,     // Successfully executed (one-shot)
+    Failed = 4,        // All retries exhausted
+    Cancelled = 5,     // Manually cancelled or expired
+    Recurring = 6      // Recurring schedule, re-arms after each execution
+}
+  </pre>
+
+  <div class="code-label">Arc.Shared.Scheduler / Entities / ExecutionOutcome.cs</div>
+  <pre>
+namespace Arc.Shared.Scheduler.Entities;
+
+public enum ExecutionOutcome
+{
+    Success = 0,
+    Failed = 1,
+    TimedOut = 2,
+    Skipped = 3        // e.g. idempotency duplicate detected
+}
+  </pre>
+
+  <h3>10.6 SchedulerDbContext.cs</h3>
+  <div class="code-label">Arc.Shared.Scheduler / Data / SchedulerDbContext.cs</div>
+  <pre>
+using Arc.Shared.Scheduler.Entities;
+using Microsoft.EntityFrameworkCore;
+
+namespace Arc.Shared.Scheduler.Data;
+
+public class SchedulerDbContext : DbContext
+{
+    public DbSet&lt;Schedule&gt; Schedules =&gt; Set&lt;Schedule&gt;();
+    public DbSet&lt;ScheduleExecution&gt; ScheduleExecutions =&gt; Set&lt;ScheduleExecution&gt;();
+
+    public SchedulerDbContext(DbContextOptions&lt;SchedulerDbContext&gt; options)
+        : base(options) { }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+
+        // ── Schedule ──────────────────────────────────────────
+        modelBuilder.Entity&lt;Schedule&gt;(entity =&gt;
+        {
+            entity.ToTable("schedules");
+            entity.HasKey(e =&gt; e.Id);
+
+            entity.Property(e =&gt; e.Id).HasColumnName("id");
+            entity.Property(e =&gt; e.System).HasColumnName("system").HasMaxLength(64).IsRequired();
+            entity.Property(e =&gt; e.Type).HasColumnName("type").HasMaxLength(128).IsRequired();
+            entity.Property(e =&gt; e.Status).HasColumnName("status").IsRequired();
+            entity.Property(e =&gt; e.CorrelationId).HasColumnName("correlation_id").HasMaxLength(256);
+            entity.Property(e =&gt; e.IdempotencyKey).HasColumnName("idempotency_key").HasMaxLength(512);
+            entity.Property(e =&gt; e.Payload).HasColumnName("payload").HasColumnType("jsonb");
+            entity.Property(e =&gt; e.TriggerAt).HasColumnName("trigger_at").IsRequired();
+            entity.Property(e =&gt; e.ExpiresAt).HasColumnName("expires_at");
+            entity.Property(e =&gt; e.RecurrenceExpression).HasColumnName("recurrence_expression").HasMaxLength(128);
+            entity.Property(e =&gt; e.RetryCount).HasColumnName("retry_count").IsRequired();
+            entity.Property(e =&gt; e.MaxRetries).HasColumnName("max_retries").IsRequired();
+            entity.Property(e =&gt; e.LastFiredAt).HasColumnName("last_fired_at");
+            entity.Property(e =&gt; e.NextTriggerAt).HasColumnName("next_trigger_at");
+            entity.Property(e =&gt; e.CreatedAt).HasColumnName("created_at").IsRequired();
+            entity.Property(e =&gt; e.UpdatedAt).HasColumnName("updated_at").IsRequired();
+            entity.Property(e =&gt; e.Version).HasColumnName("version")
+                .IsRequired()
+                .IsConcurrencyToken();   // Optimistic concurrency via version column
+
+            // Unique index on idempotency_key (partial - only non-null)
+            entity.HasIndex(e =&gt; e.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("idempotency_key IS NOT NULL")
+                .HasDatabaseName("ix_schedules_idempotency_key");
+
+            // Partial index: pending schedules by trigger_at
+            entity.HasIndex(e =&gt; e.TriggerAt)
+                .HasFilter("status = 0")   // Pending
+                .HasDatabaseName("ix_schedules_pending_trigger");
+
+            // Partial index: ready schedules for claiming
+            entity.HasIndex(e =&gt; new { e.System, e.Status })
+                .HasFilter("status = 1")   // Ready
+                .HasDatabaseName("ix_schedules_ready_system");
+
+            // Partial index: claimed schedules for stuck-detection
+            entity.HasIndex(e =&gt; new { e.Status, e.UpdatedAt })
+                .HasFilter("status = 2")   // Claimed
+                .HasDatabaseName("ix_schedules_claimed_updated");
+
+            // System + type for handler routing
+            entity.HasIndex(e =&gt; new { e.System, e.Type })
+                .HasDatabaseName("ix_schedules_system_type");
+        });
+
+        // ── ScheduleExecution ─────────────────────────────────
+        modelBuilder.Entity&lt;ScheduleExecution&gt;(entity =&gt;
+        {
+            entity.ToTable("schedule_executions");
+            entity.HasKey(e =&gt; e.Id);
+
+            entity.Property(e =&gt; e.Id).HasColumnName("id");
+            entity.Property(e =&gt; e.ScheduleId).HasColumnName("schedule_id").IsRequired();
+            entity.Property(e =&gt; e.ExecutionNumber).HasColumnName("execution_number").IsRequired();
+            entity.Property(e =&gt; e.Outcome).HasColumnName("outcome").IsRequired();
+            entity.Property(e =&gt; e.ExecutedAt).HasColumnName("executed_at").IsRequired();
+            entity.Property(e =&gt; e.CompletedAt).HasColumnName("completed_at");
+            entity.Property(e =&gt; e.DurationMs).HasColumnName("duration_ms");
+            entity.Property(e =&gt; e.TriggerSource).HasColumnName("trigger_source").HasMaxLength(50).IsRequired();
+            entity.Property(e =&gt; e.ErrorMessage).HasColumnName("error_message");
+            entity.Property(e =&gt; e.CreatedAt).HasColumnName("created_at").IsRequired();
+
+            entity.HasOne(e =&gt; e.Schedule)
+                .WithMany(s =&gt; s.Executions)
+                .HasForeignKey(e =&gt; e.ScheduleId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(e =&gt; e.ScheduleId)
+                .HasDatabaseName("ix_schedule_executions_schedule_id");
+
+            entity.HasIndex(e =&gt; e.ExecutedAt)
+                .HasDatabaseName("ix_schedule_executions_executed_at");
+        });
+    }
+}
+  </pre>
+
+  <h3>10.7 SchedulerUnitOfWork.cs</h3>
+  <div class="code-label">Arc.Shared.Scheduler / Data / SchedulerUnitOfWork.cs</div>
+  <pre>
+using Arc.Shared.EfCore.Interfaces;
+using Arc.Shared.EfCore.Repositories;
+using Arc.Shared.Scheduler.Entities;
+
+namespace Arc.Shared.Scheduler.Data;
+
+public interface ISchedulerUnitOfWork : IDisposable
+{
+    IRepository&lt;Schedule&gt; Schedules { get; }
+    IRepository&lt;ScheduleExecution&gt; Executions { get; }
+    Task&lt;int&gt; SaveChangesAsync(CancellationToken ct = default);
+}
+
+public class SchedulerUnitOfWork : ISchedulerUnitOfWork
+{
+    private readonly SchedulerDbContext _context;
+    private IRepository&lt;Schedule&gt;? _schedules;
+    private IRepository&lt;ScheduleExecution&gt;? _executions;
+
+    public SchedulerUnitOfWork(SchedulerDbContext context)
+    {
+        _context = context;
+    }
+
+    public IRepository&lt;Schedule&gt; Schedules
+        =&gt; _schedules ??= new Repository&lt;Schedule&gt;(_context);
+
+    public IRepository&lt;ScheduleExecution&gt; Executions
+        =&gt; _executions ??= new Repository&lt;ScheduleExecution&gt;(_context);
+
+    public Task&lt;int&gt; SaveChangesAsync(CancellationToken ct = default)
+        =&gt; _context.SaveChangesAsync(ct);
+
+    public void Dispose() =&gt; _context.Dispose();
+}
+  </pre>
+
+  <h3>10.8 SchedulerDbFactory.cs</h3>
+  <div class="code-label">Arc.Shared.Scheduler / Data / SchedulerDbFactory.cs</div>
+  <pre>
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Design;
+using Microsoft.Extensions.Configuration;
+
+namespace Arc.Shared.Scheduler.Data;
+
+/// &lt;summary&gt;
+/// Design-time factory for EF Core migrations.
+/// Usage: dotnet ef migrations add InitialCreate -c SchedulerDbContext
+/// &lt;/summary&gt;
+public class SchedulerDbFactory : IDesignTimeDbContextFactory&lt;SchedulerDbContext&gt;
+{
+    public SchedulerDbContext CreateDbContext(string[] args)
+    {
+        var configuration = new ConfigurationBuilder()
+            .SetBasePath(Directory.GetCurrentDirectory())
+            .AddJsonFile("appsettings.json", optional: true)
+            .AddEnvironmentVariables()
+            .Build();
+
+        var optionsBuilder = new DbContextOptionsBuilder&lt;SchedulerDbContext&gt;();
+        var connectionString = configuration.GetConnectionString("SchedulerDb")
+            ?? "Host=localhost;Database=scheduler_db;Username=postgres;Password=postgres";
+
+        optionsBuilder.UseNpgsql(connectionString, npgsql =&gt;
+        {
+            npgsql.MigrationsHistoryTable("__EFMigrationsHistory", "public");
+        });
+
+        return new SchedulerDbContext(optionsBuilder.Options);
+    }
+}
+  </pre>
+</section>
+
+
+<!-- ============================================================
+     SECTION 11: PG Functions & Triggers
+     ============================================================ -->
+<section id="pg-functions">
+  <h2>11. PG Functions &amp; Triggers</h2>
+
+  <div class="alert alert-info">
+    These functions live inside <code>scheduler_db</code> and are created via EF Core migrations or raw SQL scripts. They provide the database-level scheduling mechanics that all embedded services rely on.
+  </div>
+
+  <h3>11.1 promote_to_ready()</h3>
+  <div class="code-label">SQL &mdash; promote_to_ready()</div>
+  <pre>
+CREATE OR REPLACE FUNCTION promote_to_ready()
+RETURNS INTEGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    promoted_count INTEGER;
+BEGIN
+    WITH promoted AS (
+        UPDATE schedules
+        SET    status = 1,           -- Ready
+               updated_at = now(),
+               version = version + 1
+        WHERE  status = 0            -- Pending
+          AND  trigger_at &lt;= now()
+          AND  (expires_at IS NULL OR expires_at &gt; now())
+        RETURNING id
+    )
+    SELECT count(*) INTO promoted_count FROM promoted;
+
+    -- Notify listeners that schedules are ready
+    IF promoted_count &gt; 0 THEN
+        PERFORM pg_notify('schedule_ready', promoted_count::text);
+    END IF;
+
+    RETURN promoted_count;
+END;
+$$;
+  </pre>
+
+  <h3>11.2 claim_schedule(id)</h3>
+  <div class="code-label">SQL &mdash; claim_schedule(schedule_id UUID)</div>
+  <pre>
+CREATE OR REPLACE FUNCTION claim_schedule(p_schedule_id UUID)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    claimed BOOLEAN := FALSE;
+BEGIN
+    UPDATE schedules
+    SET    status = 2,               -- Claimed
+           updated_at = now(),
+           version = version + 1
+    WHERE  id = p_schedule_id
+      AND  status = 1               -- Only if Ready
+    RETURNING TRUE INTO claimed;
+
+    RETURN COALESCE(claimed, FALSE);
+END;
+$$;
+  </pre>
+
+  <h3>11.3 claim_due_schedules(batch_size)</h3>
+  <div class="code-label">SQL &mdash; claim_due_schedules(system_name, batch_size)</div>
+  <pre>
+CREATE OR REPLACE FUNCTION claim_due_schedules(
+    p_system VARCHAR(64),
+    p_batch_size INTEGER DEFAULT 10
+)
+RETURNS SETOF schedules
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RETURN QUERY
+    WITH claimable AS (
+        SELECT id
+        FROM   schedules
+        WHERE  system = p_system
+          AND  status = 1            -- Ready
+        ORDER BY trigger_at ASC
+        LIMIT  p_batch_size
+        FOR UPDATE SKIP LOCKED       -- Critical: no contention between instances
+    )
+    UPDATE schedules s
+    SET    status = 2,               -- Claimed
+           updated_at = now(),
+           version = version + 1
+    FROM   claimable c
+    WHERE  s.id = c.id
+    RETURNING s.*;
+END;
+$$;
+  </pre>
+
+  <h3>11.4 recover_stuck_schedules()</h3>
+  <div class="code-label">SQL &mdash; recover_stuck_schedules()</div>
+  <pre>
+CREATE OR REPLACE FUNCTION recover_stuck_schedules()
+RETURNS INTEGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    recovered_count INTEGER;
+BEGIN
+    WITH recovered AS (
+        UPDATE schedules
+        SET    status = CASE
+                   WHEN retry_count &lt; max_retries THEN 1   -- Back to Ready for retry
+                   ELSE 4                                    -- Failed, retries exhausted
+               END,
+               retry_count = CASE
+                   WHEN retry_count &lt; max_retries THEN retry_count + 1
+                   ELSE retry_count
+               END,
+               updated_at = now(),
+               version = version + 1
+        WHERE  status = 2            -- Claimed
+          AND  updated_at &lt; now() - INTERVAL '5 minutes'   -- Stuck threshold
+        RETURNING id
+    )
+    SELECT count(*) INTO recovered_count FROM recovered;
+
+    IF recovered_count &gt; 0 THEN
+        PERFORM pg_notify('schedule_ready', recovered_count::text);
+        RAISE NOTICE 'Recovered % stuck schedule(s)', recovered_count;
+    END IF;
+
+    RETURN recovered_count;
+END;
+$$;
+  </pre>
+
+  <h3>11.5 notify_schedule_ready() Trigger</h3>
+  <div class="code-label">SQL &mdash; notify_schedule_ready() trigger function</div>
+  <pre>
+CREATE OR REPLACE FUNCTION notify_schedule_ready()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    -- Fire pg_notify when a schedule transitions to Ready
+    IF NEW.status = 1 AND (OLD.status IS NULL OR OLD.status != 1) THEN
+        PERFORM pg_notify(
+            'schedule_ready',
+            json_build_object(
+                'id',     NEW.id,
+                'system', NEW.system,
+                'type',   NEW.type
+            )::text
+        );
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_schedule_ready
+    AFTER INSERT OR UPDATE OF status ON schedules
+    FOR EACH ROW
+    EXECUTE FUNCTION notify_schedule_ready();
+  </pre>
+
+  <h3>11.6 pg_cron Schedule Commands</h3>
+  <div class="alert alert-warning">
+    These are run once during initial setup or via a migration. <code>pg_cron</code> must be enabled on the RDS instance.
+  </div>
+
+  <div class="code-label">SQL &mdash; pg_cron setup</div>
+  <pre>
+-- Promote pending schedules to ready every 5 seconds
+SELECT cron.schedule(
+    'promote-to-ready',
+    '5 seconds',
+    $$SELECT promote_to_ready()$$
+);
+
+-- Recover stuck schedules every 60 seconds
+SELECT cron.schedule(
+    'recover-stuck-schedules',
+    '60 seconds',
+    $$SELECT recover_stuck_schedules()$$
+);
+  </pre>
+</section>
+
+
+<!-- ============================================================
+     SECTION 12: Indexing & Patterns
+     ============================================================ -->
+<section id="indexing">
+  <h2>12. Indexing &amp; Patterns</h2>
+
+  <h3>12.1 Index Catalog</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Index Name</th>
+        <th>Table</th>
+        <th>Columns</th>
+        <th>Filter</th>
+        <th>Purpose</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>ix_schedules_idempotency_key</code></td>
+        <td>schedules</td>
+        <td>idempotency_key</td>
+        <td><code>idempotency_key IS NOT NULL</code></td>
+        <td>Unique constraint for dedup; partial to avoid indexing NULLs</td>
+      </tr>
+      <tr>
+        <td><code>ix_schedules_pending_trigger</code></td>
+        <td>schedules</td>
+        <td>trigger_at</td>
+        <td><code>status = 0</code></td>
+        <td>Fast lookup for promote_to_ready() &mdash; only scans Pending rows</td>
+      </tr>
+      <tr>
+        <td><code>ix_schedules_ready_system</code></td>
+        <td>schedules</td>
+        <td>system, status</td>
+        <td><code>status = 1</code></td>
+        <td>Fast claim_due_schedules() per system &mdash; only scans Ready rows</td>
+      </tr>
+      <tr>
+        <td><code>ix_schedules_claimed_updated</code></td>
+        <td>schedules</td>
+        <td>status, updated_at</td>
+        <td><code>status = 2</code></td>
+        <td>Stuck-schedule recovery &mdash; only scans Claimed rows</td>
+      </tr>
+      <tr>
+        <td><code>ix_schedules_system_type</code></td>
+        <td>schedules</td>
+        <td>system, type</td>
+        <td>&mdash;</td>
+        <td>Handler routing and API queries by system + type</td>
+      </tr>
+      <tr>
+        <td><code>ix_schedule_executions_schedule_id</code></td>
+        <td>schedule_executions</td>
+        <td>schedule_id</td>
+        <td>&mdash;</td>
+        <td>FK lookup and execution history queries</td>
+      </tr>
+      <tr>
+        <td><code>ix_schedule_executions_executed_at</code></td>
+        <td>schedule_executions</td>
+        <td>executed_at</td>
+        <td>&mdash;</td>
+        <td>Time-range queries on execution history</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>12.2 Key Patterns</h3>
+
+  <div class="card-grid">
+    <div class="card highlight-purple">
+      <h4>SKIP LOCKED</h4>
+      <p><code>FOR UPDATE SKIP LOCKED</code> is the backbone of multi-instance safety. When two EDS pods both call <code>claim_due_schedules('eds', 10)</code> at the same instant, PostgreSQL ensures each pod gets a disjoint set of schedules. No application-level locking needed. No Redis. No leader election.</p>
+    </div>
+
+    <div class="card highlight-green">
+      <h4>pg_notify / LISTEN</h4>
+      <p>When a schedule becomes Ready (via promote_to_ready or the trigger), PostgreSQL pushes a notification on the <code>schedule_ready</code> channel. The embedded <code>SchedulerListenerService</code> in each app maintains a persistent LISTEN connection and reacts within milliseconds. This is the "fast path" &mdash; the polling timer is just a fallback.</p>
+    </div>
+
+    <div class="card highlight-orange">
+      <h4>Optimistic Concurrency</h4>
+      <p>The <code>version</code> column acts as a concurrency token. EF Core automatically includes <code>WHERE version = @expected</code> on every UPDATE. If two instances claim the same schedule, one gets a <code>DbUpdateConcurrencyException</code> and gracefully skips it. No data corruption, no double-execution.</p>
+    </div>
+
+    <div class="card highlight-blue">
+      <h4>Idempotency Key</h4>
+      <p>Callers can set <code>idempotency_key</code> when creating a schedule. The unique partial index guarantees that duplicate creation attempts return a conflict rather than creating a second schedule. This is essential for event-driven systems where the same event may be processed more than once.</p>
+    </div>
+  </div>
+</section>
+
+
+<!-- ============================================================
+     SECTION 13: API Endpoints
+     ============================================================ -->
+<section id="api">
+  <h2>13. API Endpoints</h2>
+
+  <div class="alert alert-info">
+    The API layer is <strong>optional</strong>. Services that only need background scheduling do not need to call <code>AddArcSchedulerApi()</code>. The API is useful for dashboards, manual triggers, and debugging.
+  </div>
+
+  <h3>13.1 Endpoint Reference</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Method</th>
+        <th>Path</th>
+        <th>Description</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><span class="badge badge-post">POST</span></td>
+        <td><code>/api/schedules</code></td>
+        <td>Create a new schedule (one-shot or recurring)</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-get">GET</span></td>
+        <td><code>/api/schedules?system=eds</code></td>
+        <td>List schedules, filterable by system, type, status</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-get">GET</span></td>
+        <td><code>/api/schedules/{id}</code></td>
+        <td>Get a single schedule by ID</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-delete">DELETE</span></td>
+        <td><code>/api/schedules/{id}</code></td>
+        <td>Cancel a schedule (sets status to Cancelled)</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-post">POST</span></td>
+        <td><code>/api/schedules/{id}/trigger</code></td>
+        <td>Manually trigger a schedule (sets status to Ready)</td>
+      </tr>
+      <tr>
+        <td><span class="badge badge-get">GET</span></td>
+        <td><code>/api/schedules/{id}/history</code></td>
+        <td>Get execution history for a schedule</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>13.2 SchedulesController.cs</h3>
+  <div class="code-label">Arc.Shared.Scheduler / Api / SchedulesController.cs</div>
+  <pre>
+using Arc.Shared.Scheduler.Data;
+using Arc.Shared.Scheduler.Entities;
+using Arc.Shared.Scheduler.Services;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace Arc.Shared.Scheduler.Api;
+
+[ApiController]
+[Route("api/schedules")]
+public class SchedulesController : ControllerBase
+{
+    private readonly ISchedulerService _schedulerService;
+    private readonly ISchedulerUnitOfWork _unitOfWork;
+
+    public SchedulesController(
+        ISchedulerService schedulerService,
+        ISchedulerUnitOfWork unitOfWork)
+    {
+        _schedulerService = schedulerService;
+        _unitOfWork = unitOfWork;
+    }
+
+    /// &lt;summary&gt;Create a new schedule.&lt;/summary&gt;
+    [HttpPost]
+    public async Task&lt;IActionResult&gt; Create(
+        [FromBody] CreateScheduleRequest request,
+        CancellationToken ct)
+    {
+        var schedule = await _schedulerService.CreateScheduleAsync(
+            system: request.System,
+            type: request.Type,
+            triggerAt: request.TriggerAt,
+            payload: request.Payload,
+            recurrenceExpression: request.RecurrenceExpression,
+            idempotencyKey: request.IdempotencyKey,
+            correlationId: request.CorrelationId,
+            expiresAt: request.ExpiresAt,
+            maxRetries: request.MaxRetries ?? 3,
+            ct: ct);
+
+        return CreatedAtAction(nameof(GetById), new { id = schedule.Id }, new ScheduleResponse(schedule));
+    }
+
+    /// &lt;summary&gt;List schedules with optional filters.&lt;/summary&gt;
+    [HttpGet]
+    public async Task&lt;IActionResult&gt; List(
+        [FromQuery] string? system,
+        [FromQuery] string? type,
+        [FromQuery] ScheduleStatus? status,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 25,
+        CancellationToken ct = default)
+    {
+        var query = _unitOfWork.Schedules.Query();
+
+        if (!string.IsNullOrEmpty(system))
+            query = query.Where(s =&gt; s.System == system);
+        if (!string.IsNullOrEmpty(type))
+            query = query.Where(s =&gt; s.Type == type);
+        if (status.HasValue)
+            query = query.Where(s =&gt; s.Status == status.Value);
+
+        var total = await query.CountAsync(ct);
+        var items = await query
+            .OrderByDescending(s =&gt; s.CreatedAt)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(s =&gt; new ScheduleResponse(s))
+            .ToListAsync(ct);
+
+        return Ok(new { total, page, pageSize, items });
+    }
+
+    /// &lt;summary&gt;Get a schedule by ID.&lt;/summary&gt;
+    [HttpGet("{id:guid}")]
+    public async Task&lt;IActionResult&gt; GetById(Guid id, CancellationToken ct)
+    {
+        var schedule = await _unitOfWork.Schedules.Query()
+            .FirstOrDefaultAsync(s =&gt; s.Id == id, ct);
+
+        return schedule is null ? NotFound() : Ok(new ScheduleResponse(schedule));
+    }
+
+    /// &lt;summary&gt;Cancel a schedule.&lt;/summary&gt;
+    [HttpDelete("{id:guid}")]
+    public async Task&lt;IActionResult&gt; Cancel(Guid id, CancellationToken ct)
+    {
+        var success = await _schedulerService.CancelScheduleAsync(id, ct);
+        return success ? NoContent() : NotFound();
+    }
+
+    /// &lt;summary&gt;Manually trigger a schedule.&lt;/summary&gt;
+    [HttpPost("{id:guid}/trigger")]
+    public async Task&lt;IActionResult&gt; Trigger(Guid id, CancellationToken ct)
+    {
+        var success = await _schedulerService.ManualTriggerAsync(id, ct);
+        return success ? Accepted() : NotFound();
+    }
+
+    /// &lt;summary&gt;Get execution history for a schedule.&lt;/summary&gt;
+    [HttpGet("{id:guid}/history")]
+    public async Task&lt;IActionResult&gt; History(Guid id, CancellationToken ct)
+    {
+        var executions = await _unitOfWork.Executions.Query()
+            .Where(e =&gt; e.ScheduleId == id)
+            .OrderByDescending(e =&gt; e.ExecutedAt)
+            .Select(e =&gt; new ExecutionResponse(e))
+            .ToListAsync(ct);
+
+        return Ok(executions);
+    }
+}
+
+// ── Request / Response DTOs ──────────────────────────────────
+
+public record CreateScheduleRequest
+{
+    public string System { get; init; } = string.Empty;
+    public string Type { get; init; } = string.Empty;
+    public DateTimeOffset TriggerAt { get; init; }
+    public object? Payload { get; init; }
+    public string? RecurrenceExpression { get; init; }
+    public string? IdempotencyKey { get; init; }
+    public string? CorrelationId { get; init; }
+    public DateTimeOffset? ExpiresAt { get; init; }
+    public int? MaxRetries { get; init; }
+}
+
+public record ScheduleResponse
+{
+    public Guid Id { get; init; }
+    public string System { get; init; }
+    public string Type { get; init; }
+    public string Status { get; init; }
+    public DateTimeOffset TriggerAt { get; init; }
+    public string? RecurrenceExpression { get; init; }
+    public DateTimeOffset CreatedAt { get; init; }
+
+    public ScheduleResponse(Schedule s)
+    {
+        Id = s.Id;
+        System = s.System;
+        Type = s.Type;
+        Status = s.Status.ToString();
+        TriggerAt = s.TriggerAt;
+        RecurrenceExpression = s.RecurrenceExpression;
+        CreatedAt = s.CreatedAt;
+    }
+}
+
+public record ExecutionResponse
+{
+    public Guid Id { get; init; }
+    public int ExecutionNumber { get; init; }
+    public string Outcome { get; init; }
+    public DateTimeOffset ExecutedAt { get; init; }
+    public int? DurationMs { get; init; }
+    public string TriggerSource { get; init; }
+    public string? ErrorMessage { get; init; }
+
+    public ExecutionResponse(ScheduleExecution e)
+    {
+        Id = e.Id;
+        ExecutionNumber = e.ExecutionNumber;
+        Outcome = e.Outcome.ToString();
+        ExecutedAt = e.ExecutedAt;
+        DurationMs = e.DurationMs;
+        TriggerSource = e.TriggerSource;
+        ErrorMessage = e.ErrorMessage;
+    }
+}
+  </pre>
+
+  <h3>13.3 JSON Examples</h3>
+
+  <h4>Create One-Shot Schedule</h4>
+  <div class="code-label">POST /api/schedules</div>
+  <pre>
+{
+  "system": "eds",
+  "type": "flight_recheck",
+  "triggerAt": "2026-04-05T14:30:00Z",
+  "payload": {
+    "flightKey": "BA-2490-2026-04-06-LHR-JFK",
+    "pnr": "ABC123"
+  },
+  "idempotencyKey": "recheck-BA-2490-2026-04-06-ABC123",
+  "correlationId": "evt-98f3a1b2",
+  "maxRetries": 3
+}
+  </pre>
+
+  <div class="code-label">Response &mdash; 201 Created</div>
+  <pre>
+{
+  "id": "c7e3f4a1-2b8d-4f5e-9a1c-3d7e8f2b4a6c",
+  "system": "eds",
+  "type": "flight_recheck",
+  "status": "Pending",
+  "triggerAt": "2026-04-05T14:30:00+00:00",
+  "recurrenceExpression": null,
+  "createdAt": "2026-04-05T10:15:32+00:00"
+}
+  </pre>
+
+  <h4>Create Recurring Schedule</h4>
+  <div class="code-label">POST /api/schedules</div>
+  <pre>
+{
+  "system": "dds",
+  "type": "claim_expiry_check",
+  "triggerAt": "2026-04-06T00:00:00Z",
+  "recurrenceExpression": "0 0 * * *",
+  "payload": {
+    "checkType": "eu261_deadline",
+    "lookbackDays": 90
+  },
+  "idempotencyKey": "dds-daily-claim-expiry"
+}
+  </pre>
+
+  <div class="code-label">Response &mdash; 201 Created</div>
+  <pre>
+{
+  "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "system": "dds",
+  "type": "claim_expiry_check",
+  "status": "Pending",
+  "triggerAt": "2026-04-06T00:00:00+00:00",
+  "recurrenceExpression": "0 0 * * *",
+  "createdAt": "2026-04-05T10:20:00+00:00"
+}
+  </pre>
+
+  <h4>List Schedules</h4>
+  <div class="code-label">GET /api/schedules?system=eds&amp;status=1&amp;page=1&amp;pageSize=2</div>
+  <pre>
+{
+  "total": 47,
+  "page": 1,
+  "pageSize": 2,
+  "items": [
+    {
+      "id": "c7e3f4a1-2b8d-4f5e-9a1c-3d7e8f2b4a6c",
+      "system": "eds",
+      "type": "flight_recheck",
+      "status": "Ready",
+      "triggerAt": "2026-04-05T14:30:00+00:00",
+      "recurrenceExpression": null,
+      "createdAt": "2026-04-05T10:15:32+00:00"
+    },
+    {
+      "id": "d8f4g5b2-3c9e-5g6f-0b2d-4e8f9g3c5b7d",
+      "system": "eds",
+      "type": "pnr_recheck",
+      "status": "Ready",
+      "triggerAt": "2026-04-05T14:28:00+00:00",
+      "recurrenceExpression": null,
+      "createdAt": "2026-04-05T10:12:18+00:00"
+    }
+  ]
+}
+  </pre>
+
+  <h4>Get Execution History</h4>
+  <div class="code-label">GET /api/schedules/c7e3f4a1-.../history</div>
+  <pre>
+[
+  {
+    "id": "f1a2b3c4-d5e6-7890-abcd-1234567890ab",
+    "executionNumber": 2,
+    "outcome": "Success",
+    "executedAt": "2026-04-05T14:30:01+00:00",
+    "durationMs": 42,
+    "triggerSource": "pg_notify",
+    "errorMessage": null
+  },
+  {
+    "id": "e0f1a2b3-c4d5-6789-0abc-def123456789",
+    "executionNumber": 1,
+    "outcome": "Failed",
+    "executedAt": "2026-04-05T14:30:00+00:00",
+    "durationMs": 1503,
+    "triggerSource": "timer",
+    "errorMessage": "HttpRequestException: Connection refused (triptracer-api:443)"
+  }
+]
+  </pre>
+</section>
+
+
+<!-- ============================================================
+     SECTION 14: EDS Integration Example
+     ============================================================ -->
+<section id="ex-eds">
+  <h2>14. EDS Integration Example</h2>
+
+  <h3>14.1 EDS Program.cs</h3>
+  <div class="code-label">EventDetectionService / Program.cs</div>
+  <pre>
+using Arc.Shared.Scheduler.Extensions;
+using EventDetectionService.Handlers;
+using Serilog;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// ── Logging ───────────────────────────────────────────────────
+Log.Logger = new LoggerConfiguration()
+    .ReadFrom.Configuration(builder.Configuration)
+    .Enrich.FromLogContext()
+    .Enrich.WithProperty("Service", "EDS")
+    .WriteTo.Console()
+    .CreateLogger();
+
+builder.Host.UseSerilog();
+
+// ── Arc.Shared.Scheduler ─────────────────────────────────────
+builder.Services.AddArcScheduler("eds", options =&gt;
+{
+    options.ConnectionString = builder.Configuration.GetConnectionString("SchedulerDb")!;
+    options.PollingIntervalSeconds = 15;
+    options.MaxConcurrency = 5;
+    options.StuckThresholdMinutes = 5;
+});
+
+// Register schedule handlers for each schedule type this service owns
+builder.Services.AddScheduleHandler&lt;FlightRecheckHandler&gt;("flight_recheck");
+builder.Services.AddScheduleHandler&lt;PnrRecheckHandler&gt;("pnr_recheck");
+
+// ── Optional: expose schedule API for dashboards ─────────────
+builder.Services.AddArcSchedulerApi();
+
+// ── Other EDS services ───────────────────────────────────────
+builder.Services.AddHttpClient&lt;ITripTracerClient, TripTracerClient&gt;(client =&gt;
+{
+    client.BaseAddress = new Uri(builder.Configuration["TripTracer:BaseUrl"]!);
+});
+
+builder.Services.AddControllers();
+
+var app = builder.Build();
+
+app.UseSerilog();
+app.MapControllers();
+
+app.Run();
+  </pre>
+
+  <h3>14.2 FlightRecheckHandler.cs</h3>
+  <div class="code-label">EventDetectionService / Handlers / FlightRecheckHandler.cs</div>
+  <pre>
+using System.Text.Json;
+using Arc.Shared.Scheduler.Entities;
+using Arc.Shared.Scheduler.Interfaces;
+
+namespace EventDetectionService.Handlers;
+
+public class FlightRecheckHandler : IScheduleHandler
+{
+    private readonly ITripTracerClient _tripTracer;
+    private readonly ILogger&lt;FlightRecheckHandler&gt; _logger;
+
+    public FlightRecheckHandler(
+        ITripTracerClient tripTracer,
+        ILogger&lt;FlightRecheckHandler&gt; logger)
+    {
+        _tripTracer = tripTracer;
+        _logger = logger;
+    }
+
+    public async Task HandleAsync(Schedule schedule, CancellationToken ct)
+    {
+        // Deserialize the payload stored when the schedule was created
+        var payload = schedule.Payload?.Deserialize&lt;FlightRecheckPayload&gt;()
+            ?? throw new InvalidOperationException(
+                $"Schedule {schedule.Id} has no payload for flight_recheck");
+
+        _logger.LogInformation(
+            "Executing flight recheck for {FlightKey}, PNR {Pnr}, CorrelationId {CorrelationId}",
+            payload.FlightKey, payload.Pnr, schedule.CorrelationId);
+
+        // Call TripTracer to get latest flight status
+        var flightStatus = await _tripTracer.GetFlightStatusAsync(
+            payload.FlightKey, ct);
+
+        if (flightStatus.HasChanged)
+        {
+            _logger.LogInformation(
+                "Flight {FlightKey} status changed: {OldStatus} -> {NewStatus}. " +
+                "Raising event for PNR {Pnr}",
+                payload.FlightKey,
+                flightStatus.PreviousStatus,
+                flightStatus.CurrentStatus,
+                payload.Pnr);
+
+            // Business logic: raise a domain event, update DB, etc.
+            await _tripTracer.RaiseFlightChangeEventAsync(
+                payload.FlightKey, payload.Pnr, flightStatus, ct);
+        }
+        else
+        {
+            _logger.LogDebug(
+                "Flight {FlightKey} unchanged. No action for PNR {Pnr}",
+                payload.FlightKey, payload.Pnr);
+        }
+    }
+}
+
+public record FlightRecheckPayload
+{
+    public string FlightKey { get; init; } = string.Empty;
+    public string Pnr { get; init; } = string.Empty;
+}
+  </pre>
+
+  <h3>14.3 Creating a Schedule Programmatically</h3>
+  <div class="card highlight-green">
+    <p>Any code in EDS can inject <code>ISchedulerService</code> and create schedules. No HTTP calls, no external service &mdash; it writes directly to <code>scheduler_db</code>.</p>
+  </div>
+
+  <div class="code-label">EventDetectionService / Services / FlightEventProcessor.cs (excerpt)</div>
+  <pre>
+using Arc.Shared.Scheduler.Services;
+
+public class FlightEventProcessor
+{
+    private readonly ISchedulerService _scheduler;
+
+    public FlightEventProcessor(ISchedulerService scheduler)
+    {
+        _scheduler = scheduler;
+    }
+
+    public async Task OnFlightBookedAsync(FlightBookedEvent evt, CancellationToken ct)
+    {
+        // Schedule a recheck 2 hours before departure
+        var recheckAt = evt.DepartureTime.AddHours(-2);
+
+        await _scheduler.CreateScheduleAsync(
+            system: "eds",
+            type: "flight_recheck",
+            triggerAt: recheckAt,
+            payload: new
+            {
+                flightKey = evt.FlightKey,
+                pnr = evt.Pnr
+            },
+            idempotencyKey: $"recheck-{evt.FlightKey}-{evt.Pnr}",
+            correlationId: evt.EventId,
+            maxRetries: 3,
+            ct: ct);
+    }
+}
+  </pre>
+</section>
+
+
+<!-- ============================================================
+     SECTION 15: DDS Integration Example
+     ============================================================ -->
+<section id="ex-dds">
+  <h2>15. DDS Integration Example</h2>
+
+  <h3>15.1 DDS Program.cs</h3>
+  <div class="code-label">DisruptionDetectionService / Program.cs</div>
+  <pre>
+using Arc.Shared.Scheduler.Extensions;
+using DisruptionDetectionService.Handlers;
+using Serilog;
+
+var builder = WebApplication.CreateBuilder(args);
+
+Log.Logger = new LoggerConfiguration()
+    .ReadFrom.Configuration(builder.Configuration)
+    .Enrich.WithProperty("Service", "DDS")
+    .WriteTo.Console()
+    .CreateLogger();
+
+builder.Host.UseSerilog();
+
+// ── Arc.Shared.Scheduler ─────────────────────────────────────
+builder.Services.AddArcScheduler("dds", options =&gt;
+{
+    options.ConnectionString = builder.Configuration.GetConnectionString("SchedulerDb")!;
+    options.PollingIntervalSeconds = 30;
+    options.MaxConcurrency = 3;
+});
+
+builder.Services.AddScheduleHandler&lt;ClaimExpiryHandler&gt;("claim_expiry_check");
+
+builder.Services.AddArcSchedulerApi();
+
+// ── Other DDS services ───────────────────────────────────────
+builder.Services.AddControllers();
+
+var app = builder.Build();
+app.UseSerilog();
+app.MapControllers();
+app.Run();
+  </pre>
+
+  <h3>15.2 ClaimExpiryHandler.cs</h3>
+  <div class="code-label">DisruptionDetectionService / Handlers / ClaimExpiryHandler.cs</div>
+  <pre>
+using System.Text.Json;
+using Arc.Shared.Scheduler.Entities;
+using Arc.Shared.Scheduler.Interfaces;
+
+namespace DisruptionDetectionService.Handlers;
+
+/// &lt;summary&gt;
+/// Recurring daily handler: checks for EU261 claims approaching their
+/// statute-of-limitations deadline and flags them for urgent processing.
+/// Scheduled with recurrence_expression = "0 0 * * *" (midnight UTC daily).
+/// &lt;/summary&gt;
+public class ClaimExpiryHandler : IScheduleHandler
+{
+    private readonly IClaimRepository _claimRepo;
+    private readonly INotificationService _notifications;
+    private readonly ILogger&lt;ClaimExpiryHandler&gt; _logger;
+
+    public ClaimExpiryHandler(
+        IClaimRepository claimRepo,
+        INotificationService notifications,
+        ILogger&lt;ClaimExpiryHandler&gt; logger)
+    {
+        _claimRepo = claimRepo;
+        _notifications = notifications;
+        _logger = logger;
+    }
+
+    public async Task HandleAsync(Schedule schedule, CancellationToken ct)
+    {
+        var payload = schedule.Payload?.Deserialize&lt;ClaimExpiryPayload&gt;();
+        var checkType = payload?.CheckType ?? "eu261_deadline";
+        var lookbackDays = payload?.LookbackDays ?? 90;
+
+        _logger.LogInformation(
+            "Running daily {CheckType} expiry check with {LookbackDays}-day lookback",
+            checkType, lookbackDays);
+
+        var cutoffDate = DateTimeOffset.UtcNow.AddDays(-lookbackDays);
+
+        // Find claims nearing their filing deadline
+        var expiringClaims = await _claimRepo.GetClaimsExpiringBeforeAsync(
+            cutoffDate, ct);
+
+        _logger.LogInformation(
+            "Found {Count} claims approaching {CheckType} deadline",
+            expiringClaims.Count, checkType);
+
+        foreach (var claim in expiringClaims)
+        {
+            await _claimRepo.FlagAsUrgentAsync(claim.Id, ct);
+
+            await _notifications.SendUrgentClaimAlertAsync(
+                claim.Id, claim.PassengerEmail, claim.DeadlineDate, ct);
+        }
+
+        _logger.LogInformation(
+            "Completed {CheckType} expiry check. Flagged {Count} claims as urgent",
+            checkType, expiringClaims.Count);
+    }
+}
+
+public record ClaimExpiryPayload
+{
+    public string CheckType { get; init; } = "eu261_deadline";
+    public int LookbackDays { get; init; } = 90;
+}
+  </pre>
+</section>
+
+
+<!-- ============================================================
+     SECTION 16: Generic Integration
+     ============================================================ -->
+<section id="ex-generic">
+  <h2>16. Generic Integration Guide</h2>
+
+  <div class="alert alert-success">
+    Any Arc service can embed the scheduler in <strong>3 steps</strong>. No separate deployment. No HTTP configuration. No infrastructure changes.
+  </div>
+
+  <h3>Step 1: Add the Project Reference</h3>
+  <div class="code-label">YourService.csproj</div>
+  <pre>
+&lt;ItemGroup&gt;
+  &lt;ProjectReference Include="..\Arc.Shared.Scheduler\Arc.Shared.Scheduler.csproj" /&gt;
+&lt;/ItemGroup&gt;
+  </pre>
+
+  <h3>Step 2: Register in Program.cs</h3>
+  <div class="code-label">YourService / Program.cs</div>
+  <pre>
+using Arc.Shared.Scheduler.Extensions;
+using YourService.Handlers;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Register the scheduler with your system name
+builder.Services.AddArcScheduler("your-system", options =&gt;
+{
+    options.ConnectionString = builder.Configuration.GetConnectionString("SchedulerDb")!;
+});
+
+// Register handlers for each schedule type
+builder.Services.AddScheduleHandler&lt;YourTaskHandler&gt;("your_task_type");
+
+// Optional: expose the REST API
+builder.Services.AddArcSchedulerApi();
+  </pre>
+
+  <h3>Step 3: Implement IScheduleHandler</h3>
+  <div class="code-label">YourService / Handlers / YourTaskHandler.cs</div>
+  <pre>
+using Arc.Shared.Scheduler.Entities;
+using Arc.Shared.Scheduler.Interfaces;
+
+public class YourTaskHandler : IScheduleHandler
+{
+    public async Task HandleAsync(Schedule schedule, CancellationToken ct)
+    {
+        // Your business logic here.
+        // The schedule's Payload contains whatever JSON you stored at creation time.
+        // Throw to trigger a retry. Return normally to mark success.
+    }
+}
+  </pre>
+
+  <div class="card highlight-green" style="text-align: center; padding: 2rem;">
+    <h3 style="margin-top: 0;">That's it.</h3>
+    <p style="font-size: 1.1rem;">
+      No deployment of a scheduler service.<br>
+      No HTTP callback setup.<br>
+      No message broker configuration.<br>
+      <strong>Just 3 steps.</strong>
+    </p>
+    <p>
+      Your service now reads from and writes to <code>scheduler_db</code>, listens for <code>pg_notify</code> events,
+      and executes handlers in-process with full DI support.
+    </p>
+  </div>
+</section>
+
+
+<!-- ============================================================
+     SECTION 17: Performance Analysis
+     ============================================================ -->
+<section id="performance">
+  <h2>17. Performance Analysis</h2>
+
+  <h3>17.1 Throughput Without HTTP Overhead</h3>
+  <div class="card-grid">
+    <div class="perf-metric">
+      <div class="perf-value">0 ms</div>
+      <div class="perf-label">HTTP overhead per execution (eliminated)</div>
+    </div>
+    <div class="perf-metric">
+      <div class="perf-value">~10 ms</div>
+      <div class="perf-label">Average handler execution time (in-process)</div>
+    </div>
+    <div class="perf-metric">
+      <div class="perf-value">~2 ms</div>
+      <div class="perf-label">pg_notify latency (DB to app)</div>
+    </div>
+    <div class="perf-metric">
+      <div class="perf-value">500/sec</div>
+      <div class="perf-label">Per-instance throughput (5 concurrent slots)</div>
+    </div>
+    <div class="perf-metric">
+      <div class="perf-value">43M/day</div>
+      <div class="perf-label">Theoretical max per instance</div>
+    </div>
+    <div class="perf-metric">
+      <div class="perf-value">~2M-5M/day</div>
+      <div class="perf-label">Realistic throughput (with handler I/O)</div>
+    </div>
+  </div>
+
+  <h3>17.2 Old vs New Architecture</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Metric</th>
+        <th>Old (HTTP Callbacks)</th>
+        <th>New (In-Process Handlers)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Execution path</td>
+        <td>Scheduler &rarr; HTTP POST &rarr; target service</td>
+        <td>Service claims &rarr; calls handler in-process</td>
+      </tr>
+      <tr>
+        <td>Overhead per execution</td>
+        <td>50-200ms (DNS, TLS, serialization, network)</td>
+        <td>&lt;1ms (direct method call)</td>
+      </tr>
+      <tr>
+        <td>Daily throughput (single instance)</td>
+        <td>~300K-500K</td>
+        <td>~2M-5M</td>
+      </tr>
+      <tr>
+        <td>Bottleneck</td>
+        <td>HTTP round-trip latency</td>
+        <td>Handler execution time + DB claim speed</td>
+      </tr>
+      <tr>
+        <td>Failure mode on timeout</td>
+        <td>HTTP 408/504 &rarr; scheduler retries blindly</td>
+        <td>CancellationToken &rarr; handler can clean up gracefully</td>
+      </tr>
+      <tr>
+        <td>Scaling approach</td>
+        <td>Scale scheduler independently from services</td>
+        <td>Scale each service &mdash; scheduler scales with it automatically</td>
+      </tr>
+      <tr>
+        <td>Infrastructure required</td>
+        <td>Dedicated scheduler pods + service discovery</td>
+        <td>Just the shared PostgreSQL database</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>17.3 What Limits Throughput Now</h3>
+  <div class="card-grid">
+    <div class="card highlight-orange">
+      <h4>Handler Execution Time</h4>
+      <p>The dominant factor. A handler calling an external API at 50ms average reduces per-slot throughput to 20/sec. The scheduler is no longer the bottleneck &mdash; your business logic is.</p>
+    </div>
+    <div class="card highlight-blue">
+      <h4>Database Claim Speed</h4>
+      <p><code>claim_due_schedules()</code> with <code>SKIP LOCKED</code> takes ~1-3ms for a batch of 10. This is never the bottleneck unless RDS is overwhelmed by unrelated queries.</p>
+    </div>
+    <div class="card highlight-purple">
+      <h4>SemaphoreSlim Concurrency</h4>
+      <p>Default <code>MaxConcurrency = 5</code> limits parallel handler executions per instance. Increase to 10-20 for I/O-bound handlers. Keep low for CPU-bound work.</p>
+    </div>
+  </div>
+
+  <h3>17.4 The Math</h3>
+  <div class="card highlight-green">
+    <p><strong>Theoretical max per instance:</strong></p>
+    <p>
+      5 concurrent slots &times; (1000ms / 10ms per handler) = <strong>500 executions/sec</strong><br>
+      500/sec &times; 86,400 sec/day = <strong>43,200,000/day</strong>
+    </p>
+    <p><strong>Realistic estimate (with 50ms handler I/O):</strong></p>
+    <p>
+      5 concurrent &times; (1000ms / 50ms) = <strong>100 executions/sec</strong><br>
+      100/sec &times; 86,400 sec/day = <strong>8,640,000/day</strong>
+    </p>
+    <p><strong>With 3 EDS pods at MaxConcurrency=5:</strong> ~25M/day realistic throughput.</p>
+  </div>
+</section>
+
+
+<!-- ============================================================
+     SECTION 18: Fault Tolerance & Scaling
+     ============================================================ -->
+<section id="reliability">
+  <h2>18. Fault Tolerance &amp; Scaling</h2>
+
+  <h3>18.1 Failure Scenarios</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Scenario</th>
+        <th>What Happens</th>
+        <th>Recovery Mechanism</th>
+        <th>Data Loss?</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>App crash mid-execution</strong></td>
+        <td>Schedule stays in Claimed status; handler never completes</td>
+        <td><code>recover_stuck_schedules()</code> runs every 60s via pg_cron; resets to Ready if &gt;5min stuck, increments retry_count</td>
+        <td>No</td>
+      </tr>
+      <tr>
+        <td><strong>pg_notify missed</strong></td>
+        <td>LISTEN connection dropped or notification lost (rare but possible under load)</td>
+        <td>Polling timer fires every 15s (configurable) as fallback; catches anything pg_notify missed</td>
+        <td>No</td>
+      </tr>
+      <tr>
+        <td><strong>Race condition (two pods claim same schedule)</strong></td>
+        <td><code>FOR UPDATE SKIP LOCKED</code> prevents this at the DB level; only one pod gets the row</td>
+        <td>Built into claim_due_schedules() &mdash; no application-level handling needed</td>
+        <td>No</td>
+      </tr>
+      <tr>
+        <td><strong>Handler throws exception</strong></td>
+        <td>Execution recorded as Failed; schedule reset to Ready if retries remain</td>
+        <td>Automatic retry with incremented retry_count; after max_retries, status set to Failed</td>
+        <td>No</td>
+      </tr>
+      <tr>
+        <td><strong>DB connection lost</strong></td>
+        <td>Npgsql connection pool retries automatically; LISTEN connection re-established by SchedulerListenerService</td>
+        <td>Built-in Npgsql retry logic + SchedulerListenerService reconnect loop with exponential backoff</td>
+        <td>No</td>
+      </tr>
+      <tr>
+        <td><strong>RDS failover</strong></td>
+        <td>All connections drop; 15-30s of downtime during DNS failover</td>
+        <td>Connection pool reconnects to new primary; LISTEN re-established; stuck schedules recovered by pg_cron on new primary</td>
+        <td>No</td>
+      </tr>
+      <tr>
+        <td><strong>Duplicate schedule creation</strong></td>
+        <td>Second INSERT with same idempotency_key hits unique constraint</td>
+        <td>Application catches unique violation and returns existing schedule instead of error</td>
+        <td>No</td>
+      </tr>
+      <tr>
+        <td><strong>Stuck schedule (handler hangs indefinitely)</strong></td>
+        <td>CancellationToken fires after configurable timeout (default 2min); if handler ignores it, schedule stays Claimed</td>
+        <td><code>recover_stuck_schedules()</code> catches it after 5min and resets to Ready with retry</td>
+        <td>No</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>18.2 Scaling Model</h3>
+  <div class="card-grid">
+    <div class="card highlight-blue">
+      <h4>Independent Service Scaling</h4>
+      <p>Each service scales its own pods independently. EDS can run 5 pods, DDS can run 2. Each pod runs its own scheduler engine that only claims schedules for its system. There is no central scheduler to scale or bottleneck.</p>
+    </div>
+    <div class="card highlight-green">
+      <h4>SKIP LOCKED Prevents Conflicts</h4>
+      <p>No matter how many pods compete for schedules, <code>FOR UPDATE SKIP LOCKED</code> ensures each schedule is claimed exactly once. Adding pods increases throughput linearly without coordination overhead.</p>
+    </div>
+    <div class="card highlight-purple">
+      <h4>RDS Handles Everything</h4>
+      <p>The shared <code>scheduler_db</code> on AWS RDS is the single coordination point. RDS handles replication, failover, connection pooling, and backups. No Redis, no Kafka, no ZooKeeper.</p>
+    </div>
+  </div>
+
+  <h3>18.3 Architecture Comparison</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Aspect</th>
+        <th>Old: Standalone Scheduler Service</th>
+        <th>New: Arc.Shared.Scheduler (Embedded Library)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Deployment</td>
+        <td>Separate service with its own pods, CI/CD pipeline, scaling config</td>
+        <td>NuGet package embedded in each service &mdash; no separate deployment</td>
+      </tr>
+      <tr>
+        <td>Communication</td>
+        <td>HTTP callbacks to target services; requires service discovery, DNS, TLS</td>
+        <td>In-process method calls via IScheduleHandler; zero network overhead</td>
+      </tr>
+      <tr>
+        <td>Failure blast radius</td>
+        <td>Scheduler outage affects all services; single point of failure</td>
+        <td>Each service is independent; EDS crash does not affect DDS schedules</td>
+      </tr>
+      <tr>
+        <td>Scaling</td>
+        <td>Must scale scheduler to match aggregate load of all services</td>
+        <td>Each service scales independently; scheduler throughput scales with app pods</td>
+      </tr>
+      <tr>
+        <td>Handler context</td>
+        <td>Handler receives HTTP request; must reconstruct DI, auth, context</td>
+        <td>Handler runs in full DI container with access to all service dependencies</td>
+      </tr>
+      <tr>
+        <td>Monitoring</td>
+        <td>Two sets of logs/metrics (scheduler + service); correlation via HTTP headers</td>
+        <td>Single log stream per service; execution is just another log entry</td>
+      </tr>
+      <tr>
+        <td>Infrastructure</td>
+        <td>Scheduler pods + RDS + service mesh routing rules</td>
+        <td>Just RDS (already exists)</td>
+      </tr>
+      <tr>
+        <td>Code complexity</td>
+        <td>HTTP client/server contracts, retry policies, circuit breakers, auth tokens</td>
+        <td>One interface (<code>IScheduleHandler</code>), one DI call (<code>AddArcScheduler</code>)</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="alert alert-success">
+    <strong>Bottom line:</strong> The embedded library model eliminates an entire service from the architecture, removes HTTP as a failure mode, and turns scheduling into a simple library call. The database &mdash; which every service already connects to &mdash; becomes the only coordination point.
+  </div>
+</section>

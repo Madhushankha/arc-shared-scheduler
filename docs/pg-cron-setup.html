@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>pg_cron Setup Guide — Local Docker & AWS RDS</title>
+    <style>
+        :root { --primary: #2563eb; --success: #059669; --warning: #d97706; --danger: #dc2626; --bg: #f8fafc; --text: #1e293b; --text-light: #64748b; --border: #e2e8f0; --code-bg: #1e293b; --code-text: #e2e8f0; }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); line-height: 1.7; max-width: 900px; margin: 0 auto; padding: 40px 24px; }
+        h1 { font-size: 32px; font-weight: 800; color: var(--primary); margin-bottom: 8px; }
+        h1 + p { color: var(--text-light); margin-bottom: 40px; font-size: 16px; }
+        h2 { font-size: 24px; font-weight: 700; margin-top: 48px; margin-bottom: 20px; padding-bottom: 10px; border-bottom: 3px solid var(--primary); }
+        h3 { font-size: 18px; font-weight: 600; margin-top: 28px; margin-bottom: 12px; }
+        p { margin-bottom: 14px; }
+        pre { background: var(--code-bg); color: var(--code-text); padding: 20px; border-radius: 8px; overflow-x: auto; margin-bottom: 20px; font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace; font-size: 13px; line-height: 1.6; }
+        code { font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace; font-size: 13px; }
+        p code, li code, td code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; color: #e11d48; }
+        .label { display: inline-block; background: var(--primary); color: #fff; padding: 2px 10px; border-radius: 6px 6px 0 0; font-size: 12px; font-weight: 600; margin-bottom: -4px; }
+        table { width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 14px; }
+        th { background: var(--code-bg); color: var(--code-text); padding: 12px 16px; text-align: left; }
+        td { padding: 10px 16px; border-bottom: 1px solid var(--border); }
+        .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 24px; margin-bottom: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+        .card h3 { margin-top: 0; }
+        .card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px; }
+        .card.blue { border-left: 4px solid var(--primary); }
+        .card.green { border-left: 4px solid var(--success); }
+        .card.orange { border-left: 4px solid var(--warning); }
+        .alert { padding: 14px 18px; border-radius: 8px; margin-bottom: 18px; font-size: 14px; }
+        .alert-info { background: #eff6ff; border-left: 4px solid var(--primary); }
+        .alert-warning { background: #fffbeb; border-left: 4px solid var(--warning); }
+        .alert-success { background: #f0fdf4; border-left: 4px solid var(--success); }
+        .step { display: flex; gap: 16px; margin-bottom: 24px; }
+        .step-num { width: 36px; height: 36px; border-radius: 50%; background: var(--primary); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 16px; flex-shrink: 0; margin-top: 2px; }
+        .step-content { flex: 1; }
+        .step-content h3 { margin-top: 0; margin-bottom: 8px; }
+        ol, ul { margin-bottom: 14px; padding-left: 24px; }
+        li { margin-bottom: 6px; }
+        hr { border: none; border-top: 1px solid var(--border); margin: 40px 0; }
+        @media (max-width: 700px) { .card-grid { grid-template-columns: 1fr; } }
+        @media print { body { max-width: 100%; padding: 20px; } }
+    </style>
+</head>
+<body>
+
+<h1>pg_cron Setup Guide</h1>
+<p>How to enable PostgreSQL's built-in cron scheduler — for Local Docker and AWS RDS</p>
+
+<!-- ==================== WHAT IS PG_CRON ==================== -->
+<h2>What is pg_cron?</h2>
+
+<p><code>pg_cron</code> is a PostgreSQL extension that lets you run SQL queries on a schedule — like cron, but inside the database. No external scheduler needed.</p>
+
+<div class="card-grid">
+    <div class="card blue">
+        <h3>What We Use It For</h3>
+        <table>
+            <tr><td><strong>Every 1 minute</strong></td><td><code>promote_to_ready()</code> — moves Active schedules to Ready when within 5 min of trigger time</td></tr>
+            <tr><td><strong>Every 5 minutes</strong></td><td><code>recover_stuck_schedules()</code> — resets Executing schedules stuck &gt;5 min back to Active</td></tr>
+        </table>
+    </div>
+    <div class="card green">
+        <h3>Why Inside the Database?</h3>
+        <ul>
+            <li>Survives app restarts and deployments</li>
+            <li>Runs even if no app instances are running</li>
+            <li>No extra infrastructure to manage</li>
+            <li>Atomic — runs as a DB transaction</li>
+        </ul>
+    </div>
+</div>
+
+<hr>
+
+<!-- ==================== LOCAL DOCKER ==================== -->
+<h2>Setup: Local Docker</h2>
+
+<div class="step">
+    <div class="step-num">1</div>
+    <div class="step-content">
+        <h3>Create a Custom PostgreSQL Dockerfile</h3>
+        <p>The official <code>postgres:16</code> image doesn't include pg_cron. We install it on top.</p>
+        <div class="label">postgres-pgcron/Dockerfile</div>
+<pre>
+FROM postgres:16
+
+# Install pg_cron extension
+RUN apt-get update &amp;&amp; \
+    apt-get install -y postgresql-16-cron &amp;&amp; \
+    rm -rf /var/lib/apt/lists/*
+</pre>
+    </div>
+</div>
+
+<div class="step">
+    <div class="step-num">2</div>
+    <div class="step-content">
+        <h3>Configure docker-compose.yml</h3>
+        <p>Pass <code>shared_preload_libraries</code> and <code>cron.database_name</code> via the command.</p>
+        <div class="label">docker-compose.yml</div>
+<pre>
+services:
+  postgres:
+    build:
+      context: ./postgres-pgcron
+      dockerfile: Dockerfile
+    container_name: scheduler-postgres
+    environment:
+      POSTGRES_DB: scheduler_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: root
+    ports:
+      - "5433:5432"
+    command: >
+      postgres
+      -c shared_preload_libraries=pg_cron
+      -c cron.database_name=scheduler_db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+</pre>
+    </div>
+</div>
+
+<div class="step">
+    <div class="step-num">3</div>
+    <div class="step-content">
+        <h3>Start the Container</h3>
+        <div class="label">Terminal</div>
+<pre>
+docker compose up -d
+</pre>
+        <p>Wait for the healthcheck to pass (green in Docker Desktop).</p>
+    </div>
+</div>
+
+<div class="step">
+    <div class="step-num">4</div>
+    <div class="step-content">
+        <h3>Enable pg_cron Extension</h3>
+        <p>Connect to the database and create the extension. Run this <strong>once</strong> after the container starts.</p>
+        <div class="label">SQL — run via pgAdmin or psql</div>
+<pre>
+-- Connect to: host=localhost, port=5433, db=scheduler_db, user=postgres, password=root
+
+-- 1. Enable the extension
+CREATE EXTENSION IF NOT EXISTS pg_cron;
+
+-- 2. Grant access
+GRANT USAGE ON SCHEMA cron TO postgres;
+</pre>
+    </div>
+</div>
+
+<div class="step">
+    <div class="step-num">5</div>
+    <div class="step-content">
+        <h3>Schedule the Jobs</h3>
+        <p>These are the two cron jobs our scheduler needs.</p>
+        <div class="label">SQL — run via pgAdmin or psql</div>
+<pre>
+-- Promote Active → Ready every 1 minute
+SELECT cron.schedule(
+    'promote-ready',
+    '* * * * *',
+    $$SELECT promote_to_ready()$$
+);
+
+-- Recover stuck schedules every 5 minutes
+SELECT cron.schedule(
+    'recover-stuck',
+    '*/5 * * * *',
+    $$SELECT recover_stuck_schedules()$$
+);
+</pre>
+    </div>
+</div>
+
+<div class="step">
+    <div class="step-num">6</div>
+    <div class="step-content">
+        <h3>Verify It's Working</h3>
+        <div class="label">SQL</div>
+<pre>
+-- Check registered jobs
+SELECT jobid, schedule, command, active FROM cron.job;
+
+-- Expected output:
+--  jobid |  schedule   |             command              | active
+-- -------+-------------+----------------------------------+--------
+--      1 | * * * * *   | SELECT promote_to_ready()        | t
+--      2 | */5 * * * * | SELECT recover_stuck_schedules() | t
+</pre>
+
+<pre>
+-- Check job execution history (after a few minutes)
+SELECT jobid, command, status, return_message,
+       start_time, end_time
+FROM cron.job_run_details
+ORDER BY start_time DESC
+LIMIT 10;
+</pre>
+    </div>
+</div>
+
+<div class="alert alert-success">
+    <strong>Done!</strong> pg_cron is now running inside your Docker PostgreSQL. It will automatically promote schedules and recover stuck ones — even if your .NET app is stopped.
+</div>
+
+<hr>
+
+<!-- ==================== AWS RDS ==================== -->
+<h2>Setup: AWS RDS</h2>
+
+<div class="step">
+    <div class="step-num">1</div>
+    <div class="step-content">
+        <h3>Modify the RDS Parameter Group</h3>
+        <ol>
+            <li>Go to <strong>AWS Console → RDS → Parameter Groups</strong></li>
+            <li>Select your database's parameter group (or create a new one)</li>
+            <li>Click <strong>Edit Parameters</strong></li>
+            <li>Find <code>shared_preload_libraries</code> → set value to <code>pg_cron</code></li>
+            <li>Find <code>cron.database_name</code> → set value to <code>scheduler_db</code></li>
+            <li>Click <strong>Save Changes</strong></li>
+        </ol>
+
+        <div class="alert alert-warning">
+            <strong>Important:</strong> If your parameter group is the default one, you must create a <strong>new custom parameter group</strong> first, then associate it with your RDS instance. Default groups cannot be modified.
+        </div>
+    </div>
+</div>
+
+<div class="step">
+    <div class="step-num">2</div>
+    <div class="step-content">
+        <h3>Reboot the RDS Instance</h3>
+        <p><code>shared_preload_libraries</code> requires a restart to take effect.</p>
+        <ol>
+            <li>Go to <strong>RDS → Databases → your instance</strong></li>
+            <li>Click <strong>Actions → Reboot</strong></li>
+            <li>Wait for status to become <strong>Available</strong> (~2-5 minutes)</li>
+        </ol>
+
+        <div class="alert alert-warning">
+            <strong>Downtime:</strong> Rebooting causes a brief outage. For Multi-AZ deployments, the failover is automatic and takes ~30-60 seconds. Plan this during a maintenance window.
+        </div>
+    </div>
+</div>
+
+<div class="step">
+    <div class="step-num">3</div>
+    <div class="step-content">
+        <h3>Enable pg_cron Extension</h3>
+        <p>Connect to your RDS instance and run:</p>
+        <div class="label">SQL — run via pgAdmin, psql, or any SQL client</div>
+<pre>
+-- Connect to your RDS scheduler_db
+
+-- 1. Enable the extension
+CREATE EXTENSION IF NOT EXISTS pg_cron;
+
+-- 2. Grant access to your app user
+GRANT USAGE ON SCHEMA cron TO postgres;
+</pre>
+    </div>
+</div>
+
+<div class="step">
+    <div class="step-num">4</div>
+    <div class="step-content">
+        <h3>Schedule the Jobs</h3>
+        <div class="label">SQL</div>
+<pre>
+-- Promote Active → Ready every 1 minute
+SELECT cron.schedule(
+    'promote-ready',
+    '* * * * *',
+    $$SELECT promote_to_ready()$$
+);
+
+-- Recover stuck schedules every 5 minutes
+SELECT cron.schedule(
+    'recover-stuck',
+    '*/5 * * * *',
+    $$SELECT recover_stuck_schedules()$$
+);
+</pre>
+    </div>
+</div>
+
+<div class="step">
+    <div class="step-num">5</div>
+    <div class="step-content">
+        <h3>Verify</h3>
+        <div class="label">SQL</div>
+<pre>
+SELECT jobid, schedule, command, active FROM cron.job;
+</pre>
+    </div>
+</div>
+
+<div class="alert alert-success">
+    <strong>Done!</strong> pg_cron is now running on your RDS instance. Jobs persist across reboots — you only need to set this up once.
+</div>
+
+<hr>
+
+<!-- ==================== REFERENCE ==================== -->
+<h2>Quick Reference</h2>
+
+<h3>Our Cron Jobs</h3>
+<table>
+    <tr><th>Job Name</th><th>Schedule</th><th>SQL Function</th><th>What It Does</th></tr>
+    <tr>
+        <td><code>promote-ready</code></td>
+        <td><code>* * * * *</code> (every 1 min)</td>
+        <td><code>promote_to_ready()</code></td>
+        <td>Finds Active schedules within 5 min of trigger time, sets status to Ready, sends pg_notify</td>
+    </tr>
+    <tr>
+        <td><code>recover-stuck</code></td>
+        <td><code>*/5 * * * *</code> (every 5 min)</td>
+        <td><code>recover_stuck_schedules()</code></td>
+        <td>Finds Executing schedules older than 5 min (worker crashed), resets to Active</td>
+    </tr>
+</table>
+
+<h3>Cron Expression Syntax</h3>
+<table>
+    <tr><th>Expression</th><th>Meaning</th></tr>
+    <tr><td><code>* * * * *</code></td><td>Every minute</td></tr>
+    <tr><td><code>*/5 * * * *</code></td><td>Every 5 minutes</td></tr>
+    <tr><td><code>*/10 * * * *</code></td><td>Every 10 minutes</td></tr>
+    <tr><td><code>0 * * * *</code></td><td>Every hour (at minute 0)</td></tr>
+    <tr><td><code>0 0 * * *</code></td><td>Every day at midnight</td></tr>
+    <tr><td><code>0 9 * * MON-FRI</code></td><td>Weekdays at 9:00 AM</td></tr>
+</table>
+
+<h3>Common pg_cron Commands</h3>
+<div class="label">SQL</div>
+<pre>
+-- List all scheduled jobs
+SELECT jobid, schedule, command, active FROM cron.job;
+
+-- View execution history
+SELECT jobid, command, status, return_message, start_time, end_time
+FROM cron.job_run_details
+ORDER BY start_time DESC LIMIT 20;
+
+-- Remove a job
+SELECT cron.unschedule('promote-ready');
+
+-- Add a job back with different schedule
+SELECT cron.schedule('promote-ready', '*/2 * * * *', $$SELECT promote_to_ready()$$);
+
+-- Run the function manually (for testing)
+SELECT promote_to_ready();
+SELECT recover_stuck_schedules();
+
+-- Disable a job without removing it
+UPDATE cron.job SET active = false WHERE jobname = 'promote-ready';
+
+-- Re-enable it
+UPDATE cron.job SET active = true WHERE jobname = 'promote-ready';
+
+-- Clean up old execution history (keeps DB tidy)
+DELETE FROM cron.job_run_details WHERE end_time &lt; NOW() - INTERVAL '7 days';
+</pre>
+
+<h3>Connection Details</h3>
+<table>
+    <tr><th></th><th>Local Docker</th><th>AWS RDS</th></tr>
+    <tr><td><strong>Host</strong></td><td><code>localhost</code></td><td><code>your-instance.xxxxx.region.rds.amazonaws.com</code></td></tr>
+    <tr><td><strong>Port</strong></td><td><code>5433</code></td><td><code>5432</code></td></tr>
+    <tr><td><strong>Database</strong></td><td><code>scheduler_db</code></td><td><code>scheduler_db</code></td></tr>
+    <tr><td><strong>User</strong></td><td><code>postgres</code></td><td><code>postgres</code> (or your master user)</td></tr>
+    <tr><td><strong>Password</strong></td><td><code>root</code></td><td>Your RDS master password</td></tr>
+</table>
+
+<hr>
+
+<h2>Troubleshooting</h2>
+
+<div class="card orange">
+    <h3>"Extension pg_cron is not available"</h3>
+    <p><strong>Local Docker:</strong> Make sure your Dockerfile has <code>apt-get install -y postgresql-16-cron</code> and the <code>shared_preload_libraries=pg_cron</code> flag is passed via docker-compose command.</p>
+    <p><strong>AWS RDS:</strong> Make sure the parameter group has <code>shared_preload_libraries = pg_cron</code> AND you rebooted the instance after the change.</p>
+</div>
+
+<div class="card orange">
+    <h3>"pg_cron jobs not running"</h3>
+    <ol>
+        <li>Check <code>cron.database_name</code> matches your database name (<code>scheduler_db</code>)</li>
+        <li>Check the jobs are active: <code>SELECT * FROM cron.job;</code> — <code>active</code> should be <code>t</code></li>
+        <li>Check execution history: <code>SELECT * FROM cron.job_run_details ORDER BY start_time DESC LIMIT 5;</code></li>
+        <li>Make sure the SQL functions exist: <code>SELECT promote_to_ready();</code> — should return a number, not an error</li>
+    </ol>
+</div>
+
+<div class="card orange">
+    <h3>"Function promote_to_ready() does not exist"</h3>
+    <p>The scheduler app migrations haven't run yet. Start your worker service first — it creates the functions on startup. Or run the SQL migration manually:</p>
+    <pre>-- Run the contents of Arc.Shared.Scheduler/Migrations/002_pg_cron_and_functions.sql</pre>
+</div>
+
+</body>
+</html>

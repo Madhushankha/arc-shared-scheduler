@@ -1,0 +1,998 @@
+<!-- ============================================================
+     SECTION 15: What is Fault Tolerance?
+     ============================================================ -->
+<section id="fault-tolerance-explained">
+  <h2>15. What is Fault Tolerance?</h2>
+
+  <div class="card highlight-blue">
+    <h3>The Spare Tire Analogy</h3>
+    <p>Imagine you are driving on a highway and you get a flat tire. If you have <strong>no spare tire</strong>, you are stuck on the side of the road, waiting for a tow truck. Your trip is over until someone rescues you.</p>
+    <p>But if you <strong>do</strong> have a spare tire, you pull over, swap it out, and keep driving. You might go a little slower, but you still reach your destination. That is fault tolerance.</p>
+    <p><strong>Fault tolerance</strong> means: when something breaks, the system does not stop. It has a backup plan and keeps working, maybe at reduced capacity, but it keeps working.</p>
+  </div>
+
+  <h3>What Can Go Wrong in Our Scheduler?</h3>
+  <p>In any real system, things <em>will</em> go wrong eventually. Here is everything that could fail in our scheduler service:</p>
+
+  <div class="card-grid">
+    <div class="card highlight-red">
+      <h4>Application Crash</h4>
+      <p>The .NET process itself could crash due to an unhandled exception, out-of-memory error, or a bug. Think of it like the engine stalling.</p>
+    </div>
+    <div class="card highlight-orange">
+      <h4>Missed Notifications</h4>
+      <p>PostgreSQL LISTEN/NOTIFY is like a loudspeaker announcement. If nobody is in the room when the announcement happens, they miss it. If our app is restarting, it misses the NOTIFY.</p>
+    </div>
+    <div class="card highlight-orange">
+      <h4>Race Conditions</h4>
+      <p>Two workers grab the same job at the same time, like two cashiers trying to ring up the same customer. Both think they should handle it.</p>
+    </div>
+    <div class="card highlight-purple">
+      <h4>Subscriber Failures</h4>
+      <p>We notify a subscriber service that "your event is ready!" but that service is down or too slow to respond. Like calling someone who does not answer the phone.</p>
+    </div>
+    <div class="card highlight-red">
+      <h4>Database Connection Lost</h4>
+      <p>The network link between our app and PostgreSQL drops. Like the road between two cities getting flooded.</p>
+    </div>
+    <div class="card highlight-red">
+      <h4>Full Database Failover</h4>
+      <p>The entire primary database server goes down. Like the main power plant shutting off and a backup generator needing to kick in.</p>
+    </div>
+  </div>
+
+  <div class="alert alert-info">
+    <strong>Key Insight:</strong> The question is never "will something fail?" &mdash; it is "when something fails, what happens next?" A fault-tolerant system has an answer for every failure.
+  </div>
+</section>
+
+<!-- ============================================================
+     SECTION 16: Failure Scenarios
+     ============================================================ -->
+<section id="failure-scenarios">
+  <h2>16. Failure Scenarios &amp; How We Handle Them</h2>
+
+  <p>For every possible failure, our scheduler has a specific recovery strategy. Think of this as the "emergency procedures manual" for the system. Let us walk through each one.</p>
+
+  <div class="card-grid">
+    <div class="card highlight-red">
+      <h4>Scenario 1: Application Crash</h4>
+      <p><strong>What happens:</strong> The .NET process dies unexpectedly (out of memory, unhandled exception, container killed).</p>
+      <p><strong>The problem:</strong> Any schedules the app was processing mid-flight are now stuck in a "Processing" state with nobody working on them.</p>
+      <p><strong>How we recover:</strong> The <code>recover_stuck_schedules</code> function runs via pg_cron every <strong>5 minutes</strong>. It finds any schedule that has been in "Processing" for too long and resets it back to "Ready" so it can be picked up again.</p>
+      <div class="code-label">pg_cron recovery job</div>
+<pre>-- Runs every 5 minutes automatically
+SELECT cron.schedule('recover-stuck', '*/5 * * * *',
+  $$SELECT recover_stuck_schedules(interval '5 minutes')$$
+);</pre>
+      <p>Think of it like a restaurant: if a waiter disappears mid-shift, the manager checks every 5 minutes and reassigns their tables to someone else.</p>
+    </div>
+
+    <div class="card highlight-orange">
+      <h4>Scenario 2: pg_notify Missed</h4>
+      <p><strong>What happens:</strong> PostgreSQL sends a NOTIFY ("hey, a schedule is ready!") but our app is restarting and nobody is listening.</p>
+      <p><strong>The problem:</strong> The schedule sits in "Ready" state but nobody knows about it.</p>
+      <p><strong>How we recover:</strong> The <strong>FallbackPolling</strong> service runs every <strong>30 seconds</strong>. It queries the database for any schedules in "Ready" state, catching anything the real-time notification missed.</p>
+      <div class="code-label">FallbackPolling query</div>
+<pre>SELECT * FROM schedules
+WHERE status = 'Ready'
+  AND ready_at &lt;= now()
+ORDER BY ready_at
+FOR UPDATE SKIP LOCKED
+LIMIT 10;</pre>
+      <p>Analogy: NOTIFY is like a doorbell. If you were in the shower and missed the doorbell, you still check the front porch every 30 seconds just in case someone left a package.</p>
+    </div>
+
+    <div class="card highlight-purple">
+      <h4>Scenario 3: Race Condition</h4>
+      <p><strong>What happens:</strong> Two app instances both see the same schedule is ready and both try to process it at the exact same time.</p>
+      <p><strong>The problem:</strong> Without protection, the same callback could be sent twice to a subscriber.</p>
+      <p><strong>How we recover:</strong> <strong>Optimistic concurrency</strong> via a <code>version</code> column. When updating a schedule, we include the version number in the WHERE clause. Only the first writer succeeds; the second gets zero rows updated and knows to back off.</p>
+      <div class="code-label">Optimistic concurrency check</div>
+<pre>UPDATE schedules
+SET status = 'Processing', version = version + 1
+WHERE id = @Id
+  AND version = @ExpectedVersion;
+-- If 0 rows affected: someone else got there first!</pre>
+      <p>Analogy: Imagine two people trying to edit the same Google Doc paragraph at the same time. Google keeps a version number, and the second person sees "this content has changed" and has to refresh.</p>
+    </div>
+
+    <div class="card highlight-orange">
+      <h4>Scenario 4: Subscriber Timeout</h4>
+      <p><strong>What happens:</strong> We call a subscriber's callback URL but they take too long to respond (more than the configured timeout).</p>
+      <p><strong>The problem:</strong> We cannot wait forever; it would block the scheduler from processing other schedules.</p>
+      <p><strong>How we recover:</strong> The HTTP call times out. The failure is <strong>logged</strong> with full details (which subscriber, which schedule, how long we waited). The schedule is marked accordingly so operators can investigate.</p>
+      <p>Analogy: You call a restaurant to make a reservation. If nobody answers after 30 rings, you hang up and write it in your notebook: "Tried calling Mario's at 6pm, no answer."</p>
+    </div>
+
+    <div class="card highlight-orange">
+      <h4>Scenario 5: Subscriber Returns 500</h4>
+      <p><strong>What happens:</strong> We call the subscriber's callback URL and they respond with an HTTP 500 (Internal Server Error).</p>
+      <p><strong>The problem:</strong> The subscriber received the notification but could not process it on their end.</p>
+      <p><strong>How we recover:</strong> The error response is <strong>logged</strong> with the status code and response body. The schedule status is updated to reflect the failed notification. Operators can see exactly which subscribers are having problems.</p>
+      <p>Analogy: You call the restaurant and they answer, but say "Sorry, our kitchen is on fire right now." You write that down and maybe try again later.</p>
+    </div>
+
+    <div class="card highlight-red">
+      <h4>Scenario 6: Database Connection Lost</h4>
+      <p><strong>What happens:</strong> The network between our app and PostgreSQL drops (network blip, DNS issue, firewall change).</p>
+      <p><strong>The problem:</strong> Every query fails. The app cannot read or write schedules.</p>
+      <p><strong>How we recover:</strong> The Npgsql connection pool has <strong>automatic reconnection</strong> built in. It detects the broken connection and tries to establish a new one. The FallbackPolling service retries every <strong>30 seconds</strong>, so even if it fails once, it tries again shortly.</p>
+      <p>Analogy: Your Wi-Fi drops. Your phone automatically tries to reconnect, and within 30 seconds you are back online without touching anything.</p>
+    </div>
+
+    <div class="card highlight-red">
+      <h4>Scenario 7: RDS Failover (Database Server Dies)</h4>
+      <p><strong>What happens:</strong> The entire primary PostgreSQL server crashes or becomes unreachable.</p>
+      <p><strong>The problem:</strong> This is the worst-case scenario. No database means no scheduling at all.</p>
+      <p><strong>How we recover:</strong> AWS RDS <strong>Multi-AZ</strong> keeps a hot standby copy of the database in a different data center. When the primary dies, AWS automatically promotes the standby to primary in about <strong>60 seconds</strong>. Our app reconnects to the same endpoint (the DNS record switches behind the scenes).</p>
+      <p>Analogy: A hospital has a backup generator. When the main power grid fails, the generator kicks on within a minute. The doctors never have to move to a different hospital.</p>
+    </div>
+
+    <div class="card highlight-green">
+      <h4>Scenario 8: Duplicate Create Request</h4>
+      <p><strong>What happens:</strong> A client sends the same "create schedule" request twice (network retry, user double-click, bug in caller).</p>
+      <p><strong>The problem:</strong> Without protection, we would create two identical schedules.</p>
+      <p><strong>How we recover:</strong> A unique constraint on the schedule identifier returns an HTTP <strong>409 Conflict</strong> response. The second request is rejected cleanly and the client knows the schedule already exists.</p>
+      <div class="code-label">Unique constraint</div>
+<pre>CREATE UNIQUE INDEX idx_schedules_external_id
+ON schedules (external_id);</pre>
+      <p>Analogy: You try to create a second Gmail account with the same email address. Google says "that email is already taken" instead of creating a duplicate.</p>
+    </div>
+  </div>
+
+  <h3>Recovery Summary Table</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Failure</th>
+        <th>Detection</th>
+        <th>Recovery</th>
+        <th>Max Downtime</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>App crash</td>
+        <td>pg_cron check</td>
+        <td>Reset stuck schedules</td>
+        <td>~5 minutes</td>
+      </tr>
+      <tr>
+        <td>Missed NOTIFY</td>
+        <td>FallbackPolling</td>
+        <td>Poll database directly</td>
+        <td>~30 seconds</td>
+      </tr>
+      <tr>
+        <td>Race condition</td>
+        <td>Version mismatch</td>
+        <td>Second writer backs off</td>
+        <td>0 (instant)</td>
+      </tr>
+      <tr>
+        <td>Subscriber timeout</td>
+        <td>HTTP timeout</td>
+        <td>Log and continue</td>
+        <td>0 (non-blocking)</td>
+      </tr>
+      <tr>
+        <td>Subscriber 500</td>
+        <td>HTTP status code</td>
+        <td>Log and continue</td>
+        <td>0 (non-blocking)</td>
+      </tr>
+      <tr>
+        <td>DB connection lost</td>
+        <td>Connection pool</td>
+        <td>Auto-reconnect</td>
+        <td>~30 seconds</td>
+      </tr>
+      <tr>
+        <td>RDS failover</td>
+        <td>AWS health check</td>
+        <td>Multi-AZ promotion</td>
+        <td>~60 seconds</td>
+      </tr>
+      <tr>
+        <td>Duplicate request</td>
+        <td>Unique constraint</td>
+        <td>409 Conflict response</td>
+        <td>0 (instant)</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ============================================================
+     SECTION 17: What is Latency?
+     ============================================================ -->
+<section id="latency-explained">
+  <h2>17. What is Latency?</h2>
+
+  <div class="card highlight-blue">
+    <h3>Latency in Plain English</h3>
+    <p><strong>Latency</strong> is the time between "I asked for something" and "I got a response." That is it. It is the waiting time.</p>
+    <p>When you tap a light switch, the latency is the tiny delay before the light turns on (nearly instant). When you order food at a restaurant, the latency is the time between ordering and the food arriving at your table (much longer).</p>
+    <p>In software, we measure latency in <strong>milliseconds</strong> (ms). One second = 1,000 milliseconds. Humans start noticing delays at around 100ms.</p>
+  </div>
+
+  <h3>Three Types of Latency in Our Scheduler</h3>
+  <p>Our scheduler has three different "waiting times" depending on what you are asking it to do:</p>
+
+  <div class="card-grid">
+    <div class="card highlight-green">
+      <h4>1. API Latency: &lt; 50ms</h4>
+      <p><strong>What it measures:</strong> How long it takes to create, update, or query a schedule via the REST API.</p>
+      <p><strong>Why it is fast:</strong> These are simple database reads and writes. The API says "got it, saved!" and returns immediately. It does not wait for the schedule to actually fire.</p>
+      <p><strong>Analogy:</strong> Dropping a letter in a mailbox takes 2 seconds. That is the API latency. The letter being delivered takes days &mdash; that is a different kind of latency.</p>
+    </div>
+
+    <div class="card highlight-purple">
+      <h4>2. Scheduling Latency: &lt; 1s or &lt; 30s</h4>
+      <p><strong>What it measures:</strong> How long after a schedule becomes "ready" until the system notices and starts processing it.</p>
+      <p><strong>Two paths:</strong></p>
+      <ul>
+        <li><strong>Happy path (LISTEN/NOTIFY): &lt; 1 second.</strong> The database sends a real-time notification and the ReadyStateService picks it up almost instantly.</li>
+        <li><strong>Fallback path (Polling): &lt; 30 seconds.</strong> If the notification was missed, the FallbackPolling catches it on its next sweep.</li>
+      </ul>
+      <p><strong>Analogy:</strong> The happy path is your phone ringing (you answer immediately). The fallback path is checking your voicemail every 30 seconds.</p>
+    </div>
+
+    <div class="card highlight-orange">
+      <h4>3. Notification Latency: Varies</h4>
+      <p><strong>What it measures:</strong> How long it takes to deliver the callback to the subscriber service and get a response.</p>
+      <p><strong>Why it varies:</strong> This depends entirely on the subscriber. If their service is fast, it might respond in 10ms. If they are slow or overloaded, it could take seconds.</p>
+      <p><strong>Analogy:</strong> You can dial the phone instantly, but how long the other person takes to answer is up to them.</p>
+    </div>
+  </div>
+
+  <h3>The 5-Minute Ready Window</h3>
+  <div class="alert alert-info">
+    <strong>Why 5 minutes?</strong> The pg_cron layer runs every 1 minute and marks schedules as "Ready" if their <code>ready_at</code> time falls within the next 5 minutes. This gives the system a comfortable buffer to process schedules before they are actually due. Think of it like an airport: you arrive at the gate 30 minutes before boarding, not 30 seconds before.
+  </div>
+
+  <h3>Latency Timeline</h3>
+  <div class="diagram-container">
+    <div class="diagram-title">End-to-End Latency: From API Call to Subscriber Notification</div>
+    <svg viewBox="0 0 900 340" style="width:100%;max-width:900px;font-family:sans-serif;">
+      <!-- Background -->
+      <rect x="0" y="0" width="900" height="340" rx="12" fill="#f8f9fa" stroke="#dee2e6" stroke-width="1"/>
+
+      <!-- Timeline axis -->
+      <line x1="60" y1="180" x2="840" y2="180" stroke="#6c757d" stroke-width="2" marker-end="url(#arrowGray17)"/>
+      <defs>
+        <marker id="arrowGray17" markerWidth="10" markerHeight="7" refX="10" refY="3.5" orient="auto">
+          <polygon points="0 0, 10 3.5, 0 7" fill="#6c757d"/>
+        </marker>
+      </defs>
+      <text x="860" y="185" font-size="12" fill="#6c757d">time</text>
+
+      <!-- Phase 1: API Call -->
+      <rect x="80" y="140" width="120" height="80" rx="8" fill="#d4edda" stroke="#28a745" stroke-width="2"/>
+      <text x="140" y="170" text-anchor="middle" font-size="13" font-weight="bold" fill="#155724">API Call</text>
+      <text x="140" y="200" text-anchor="middle" font-size="18" font-weight="bold" fill="#28a745">&lt; 50ms</text>
+      <text x="140" y="125" text-anchor="middle" font-size="11" fill="#6c757d">Client sends request</text>
+
+      <!-- Arrow 1 -->
+      <line x1="200" y1="180" x2="250" y2="180" stroke="#6c757d" stroke-width="1.5" stroke-dasharray="4"/>
+
+      <!-- Phase 2: Wait for ready_at -->
+      <rect x="250" y="140" width="160" height="80" rx="8" fill="#fff3cd" stroke="#ffc107" stroke-width="2"/>
+      <text x="330" y="165" text-anchor="middle" font-size="13" font-weight="bold" fill="#856404">Wait for</text>
+      <text x="330" y="185" text-anchor="middle" font-size="13" font-weight="bold" fill="#856404">ready_at time</text>
+      <text x="330" y="205" text-anchor="middle" font-size="12" fill="#856404">(your scheduled time)</text>
+      <text x="330" y="125" text-anchor="middle" font-size="11" fill="#6c757d">pg_cron checks every 1 min</text>
+
+      <!-- Arrow 2 -->
+      <line x1="410" y1="180" x2="460" y2="180" stroke="#6c757d" stroke-width="1.5" stroke-dasharray="4"/>
+
+      <!-- Phase 3: Detection -->
+      <rect x="460" y="140" width="140" height="80" rx="8" fill="#d6d8f8" stroke="#6f42c1" stroke-width="2"/>
+      <text x="530" y="170" text-anchor="middle" font-size="13" font-weight="bold" fill="#4a2d82">Detection</text>
+      <text x="530" y="198" text-anchor="middle" font-size="14" font-weight="bold" fill="#6f42c1">&lt; 1s or &lt; 30s</text>
+      <text x="530" y="125" text-anchor="middle" font-size="11" fill="#6c757d">NOTIFY or Polling</text>
+
+      <!-- Arrow 3 -->
+      <line x1="600" y1="180" x2="650" y2="180" stroke="#6c757d" stroke-width="1.5" stroke-dasharray="4"/>
+
+      <!-- Phase 4: Notify subscriber -->
+      <rect x="650" y="140" width="140" height="80" rx="8" fill="#fde2cc" stroke="#e67e22" stroke-width="2"/>
+      <text x="720" y="170" text-anchor="middle" font-size="13" font-weight="bold" fill="#7d4600">Callback</text>
+      <text x="720" y="198" text-anchor="middle" font-size="14" font-weight="bold" fill="#e67e22">varies</text>
+      <text x="720" y="125" text-anchor="middle" font-size="11" fill="#6c757d">HTTP to subscriber</text>
+
+      <!-- Bottom labels -->
+      <rect x="80" y="260" width="16" height="16" rx="3" fill="#d4edda" stroke="#28a745"/>
+      <text x="104" y="273" font-size="12" fill="#495057">Our responsibility (fast)</text>
+
+      <rect x="300" y="260" width="16" height="16" rx="3" fill="#d6d8f8" stroke="#6f42c1"/>
+      <text x="324" y="273" font-size="12" fill="#495057">Internal detection</text>
+
+      <rect x="500" y="260" width="16" height="16" rx="3" fill="#fde2cc" stroke="#e67e22"/>
+      <text x="524" y="273" font-size="12" fill="#495057">Depends on subscriber</text>
+
+      <!-- 5-minute window annotation -->
+      <rect x="200" y="290" width="500" height="30" rx="6" fill="#e8f4fd" stroke="#0d6efd" stroke-width="1" stroke-dasharray="4"/>
+      <text x="450" y="310" text-anchor="middle" font-size="12" fill="#0d6efd">5-minute Ready Window: schedules marked ready up to 5 min before due time</text>
+    </svg>
+  </div>
+</section>
+
+<!-- ============================================================
+     SECTION 18: Performance Numbers
+     ============================================================ -->
+<section id="performance-numbers">
+  <h2>18. Performance Numbers</h2>
+
+  <p>Here are the concrete performance targets for our scheduler. These are not theoretical &mdash; these are the numbers the system is designed to hit in production.</p>
+
+  <div class="card-grid">
+    <div class="card">
+      <div class="perf-metric">
+        <div class="perf-value">&lt; 50ms</div>
+        <div class="perf-label">API Response Time</div>
+      </div>
+      <p>Creating, updating, or querying a schedule via the REST API. This is the time from your HTTP request arriving to the response leaving our server.</p>
+    </div>
+
+    <div class="card">
+      <div class="perf-metric">
+        <div class="perf-value">&lt; 1s</div>
+        <div class="perf-label">LISTEN/NOTIFY Detection (Happy Path)</div>
+      </div>
+      <p>When the database fires a NOTIFY and our ReadyStateService is listening. The schedule is detected and processing begins in under one second.</p>
+    </div>
+
+    <div class="card">
+      <div class="perf-metric">
+        <div class="perf-value">&lt; 30s</div>
+        <div class="perf-label">Fallback Polling Detection</div>
+      </div>
+      <p>If NOTIFY was missed, the FallbackPolling service sweeps the database every 30 seconds. Worst case, a ready schedule waits up to 30 seconds to be noticed.</p>
+    </div>
+
+    <div class="card">
+      <div class="perf-metric">
+        <div class="perf-value">1 min</div>
+        <div class="perf-label">pg_cron Sweep Interval</div>
+      </div>
+      <p>The pg_cron job runs every minute to transition schedules from "Pending" to "Ready" when their <code>ready_at</code> time is within 5 minutes.</p>
+    </div>
+
+    <div class="card">
+      <div class="perf-metric">
+        <div class="perf-value">5 min</div>
+        <div class="perf-label">Ready Window Buffer</div>
+      </div>
+      <p>Schedules are marked "Ready" up to 5 minutes before they are due. This gives the real-time and fallback layers plenty of time to process them.</p>
+    </div>
+
+    <div class="card">
+      <div class="perf-metric">
+        <div class="perf-value">5 min</div>
+        <div class="perf-label">Stuck Schedule Recovery</div>
+      </div>
+      <p>If a processing instance crashes, <code>recover_stuck_schedules</code> resets orphaned jobs every 5 minutes so they can be retried by a healthy instance.</p>
+    </div>
+
+    <div class="card">
+      <div class="perf-metric">
+        <div class="perf-value">5</div>
+        <div class="perf-label">Max Concurrent Callbacks (SemaphoreSlim)</div>
+      </div>
+      <p>Each app instance processes at most 5 subscriber callbacks at the same time. This prevents overloading downstream services and keeps resource usage predictable.</p>
+    </div>
+
+    <div class="card">
+      <div class="perf-metric">
+        <div class="perf-value">~60s</div>
+        <div class="perf-label">RDS Multi-AZ Failover</div>
+      </div>
+      <p>If the primary database dies, AWS promotes the standby replica in approximately 60 seconds. During this window, database operations will fail and be retried.</p>
+    </div>
+
+    <div class="card">
+      <div class="perf-metric">
+        <div class="perf-value">409</div>
+        <div class="perf-label">Duplicate Prevention (HTTP Status)</div>
+      </div>
+      <p>Duplicate schedule creation requests are instantly rejected with a 409 Conflict status code. Zero duplicates enter the system.</p>
+    </div>
+  </div>
+
+  <div class="alert alert-success">
+    <strong>Why these numbers matter:</strong> For a scheduling service, we do not need nanosecond precision. A schedule that fires within 1 second of its target time is more than good enough. What matters most is <strong>reliability</strong> &mdash; that every schedule eventually fires, even when things go wrong.
+  </div>
+</section>
+
+<!-- ============================================================
+     SECTION 19: What is Scaling?
+     ============================================================ -->
+<section id="scaling-explained">
+  <h2>19. What is Scaling?</h2>
+
+  <div class="card highlight-blue">
+    <h3>The Kitchen Analogy</h3>
+    <p>Imagine you run a restaurant kitchen. On a normal night, one cook handles all the orders just fine. But on a Friday night, orders start piling up. You have two choices:</p>
+  </div>
+
+  <div class="card-grid">
+    <div class="card highlight-green">
+      <h4>Vertical Scaling: A Faster Cook</h4>
+      <p>Replace your cook with a superhero chef who chops vegetables twice as fast and can handle three pans at once. You still have <strong>one cook</strong>, but they are more powerful.</p>
+      <p>In tech terms: give your server more CPU, more RAM, a faster disk. Same number of servers, just beefier ones.</p>
+      <p><strong>Pros:</strong> Simple. No coordination needed. One cook, one kitchen.</p>
+      <p><strong>Cons:</strong> There is a limit. Even the best chef can only move so fast. And if that one cook gets sick, you have zero cooks.</p>
+    </div>
+
+    <div class="card highlight-purple">
+      <h4>Horizontal Scaling: More Cooks</h4>
+      <p>Hire more cooks. Now you have 3 cooks, each handling a portion of the orders. If one cook calls in sick, the other two pick up the slack.</p>
+      <p>In tech terms: run more copies of your application. Instead of one server, run 3 or 10 or 50.</p>
+      <p><strong>Pros:</strong> Almost unlimited. Need to handle more? Add more cooks. One goes down? Others keep working.</p>
+      <p><strong>Cons:</strong> Coordination is harder. Cooks need to make sure they do not both grab the same order ticket (that is our race condition problem).</p>
+    </div>
+  </div>
+
+  <div class="alert alert-info">
+    <strong>Real-world systems use both.</strong> We scale the application <em>horizontally</em> (more copies) and the database <em>vertically</em> (bigger server). Each component scales the way that makes the most sense for it.
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Aspect</th>
+        <th>Vertical Scaling</th>
+        <th>Horizontal Scaling</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>What changes</td>
+        <td>Bigger machine</td>
+        <td>More machines</td>
+      </tr>
+      <tr>
+        <td>Upper limit</td>
+        <td>Largest available machine</td>
+        <td>Practically unlimited</td>
+      </tr>
+      <tr>
+        <td>Fault tolerance</td>
+        <td>Single point of failure</td>
+        <td>Survives individual failures</td>
+      </tr>
+      <tr>
+        <td>Complexity</td>
+        <td>Low (just resize)</td>
+        <td>Higher (need coordination)</td>
+      </tr>
+      <tr>
+        <td>Cost curve</td>
+        <td>Expensive at the top</td>
+        <td>Linear, pay for what you need</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ============================================================
+     SECTION 20: How Our Scheduler Scales
+     ============================================================ -->
+<section id="how-we-scale">
+  <h2>20. How Our Scheduler Scales</h2>
+
+  <h3>Application Layer: Horizontal Scaling with Fargate + ALB</h3>
+  <div class="card highlight-green">
+    <h4>Adding More Cooks</h4>
+    <p>Our .NET application runs on <strong>AWS Fargate</strong>, which is a container service. We can run 1 copy or 20 copies of our app. Each copy is called a <strong>task</strong> (like hiring another cook).</p>
+    <p>An <strong>Application Load Balancer (ALB)</strong> sits in front of all the copies and distributes incoming API requests evenly. If one copy crashes, the ALB stops sending traffic to it and the other copies handle the load.</p>
+    <p>The key feature that makes this safe: <strong>SKIP LOCKED</strong> in our database queries ensures two copies never grab the same schedule. Each cook grabs a different order ticket.</p>
+  </div>
+
+  <h3>Database Layer: Vertical Scaling with RDS</h3>
+  <div class="card highlight-purple">
+    <h4>A Bigger Kitchen</h4>
+    <p>PostgreSQL on <strong>RDS</strong> scales vertically. We start with a small instance (like a home kitchen) and resize to a larger one as needed (like a commercial kitchen). RDS supports instance types from <code>db.t3.micro</code> (2 vCPUs, 1GB RAM) up to <code>db.r6g.16xlarge</code> (64 vCPUs, 512GB RAM).</p>
+    <p>Read replicas can be added for read-heavy workloads, but our scheduler is primarily a write-heavy system so the primary instance handles most of the work.</p>
+  </div>
+
+  <h3>Where Are the Bottlenecks?</h3>
+  <div class="card-grid">
+    <div class="card highlight-orange">
+      <h4>Bottleneck 1: Database Connections</h4>
+      <p>Each app instance opens connections to PostgreSQL. With 10 instances, each holding 20 connections, that is 200 connections. PostgreSQL has a max connection limit (typically 100-500 depending on instance size).</p>
+      <p><strong>Mitigation:</strong> Use connection pooling (PgBouncer or built-in Npgsql pooling) and keep connections lean.</p>
+    </div>
+
+    <div class="card highlight-orange">
+      <h4>Bottleneck 2: SemaphoreSlim(5) per Instance</h4>
+      <p>Each instance limits itself to 5 concurrent callbacks. With 4 instances, that is 20 concurrent callbacks total. If you have 100 schedules fire at the same moment, they queue up.</p>
+      <p><strong>Mitigation:</strong> Add more Fargate tasks. Each new instance adds 5 more concurrent callback slots.</p>
+    </div>
+
+    <div class="card highlight-orange">
+      <h4>Bottleneck 3: pg_cron is Single-Node</h4>
+      <p>pg_cron runs inside PostgreSQL on the primary node only. It cannot be horizontally scaled. If the 1-minute sweep takes too long, schedules might be delayed.</p>
+      <p><strong>Mitigation:</strong> Keep the pg_cron query efficient with partial indexes (covered in the next section). The query only touches schedules that are actually due.</p>
+    </div>
+  </div>
+
+  <h3>Scaling Architecture</h3>
+  <div class="diagram-container">
+    <div class="diagram-title">Horizontal Scaling: Multiple Fargate Tasks Behind ALB</div>
+    <svg viewBox="0 0 900 420" style="width:100%;max-width:900px;font-family:sans-serif;">
+      <rect x="0" y="0" width="900" height="420" rx="12" fill="#f8f9fa" stroke="#dee2e6" stroke-width="1"/>
+
+      <!-- Clients -->
+      <rect x="30" y="170" width="100" height="60" rx="8" fill="#e3f2fd" stroke="#1976d2" stroke-width="2"/>
+      <text x="80" y="195" text-anchor="middle" font-size="13" font-weight="bold" fill="#1565c0">API</text>
+      <text x="80" y="212" text-anchor="middle" font-size="13" font-weight="bold" fill="#1565c0">Clients</text>
+
+      <!-- ALB -->
+      <rect x="190" y="160" width="100" height="80" rx="8" fill="#fff3e0" stroke="#e67e22" stroke-width="2"/>
+      <text x="240" y="195" text-anchor="middle" font-size="13" font-weight="bold" fill="#e65100">ALB</text>
+      <text x="240" y="212" text-anchor="middle" font-size="11" fill="#e65100">Load Balancer</text>
+
+      <!-- Arrow: Clients -> ALB -->
+      <line x1="130" y1="200" x2="190" y2="200" stroke="#6c757d" stroke-width="2" marker-end="url(#arrow20a)"/>
+
+      <!-- Fargate Tasks -->
+      <rect x="360" y="30" width="160" height="60" rx="8" fill="#d4edda" stroke="#28a745" stroke-width="2"/>
+      <text x="440" y="55" text-anchor="middle" font-size="12" font-weight="bold" fill="#155724">Fargate Task 1</text>
+      <text x="440" y="72" text-anchor="middle" font-size="11" fill="#155724">SemaphoreSlim(5)</text>
+
+      <rect x="360" y="120" width="160" height="60" rx="8" fill="#d4edda" stroke="#28a745" stroke-width="2"/>
+      <text x="440" y="145" text-anchor="middle" font-size="12" font-weight="bold" fill="#155724">Fargate Task 2</text>
+      <text x="440" y="162" text-anchor="middle" font-size="11" fill="#155724">SemaphoreSlim(5)</text>
+
+      <rect x="360" y="210" width="160" height="60" rx="8" fill="#d4edda" stroke="#28a745" stroke-width="2"/>
+      <text x="440" y="235" text-anchor="middle" font-size="12" font-weight="bold" fill="#155724">Fargate Task 3</text>
+      <text x="440" y="252" text-anchor="middle" font-size="11" fill="#155724">SemaphoreSlim(5)</text>
+
+      <rect x="360" y="300" width="160" height="60" rx="8" fill="#d4edda" stroke="#28a745" stroke-width="2" stroke-dasharray="6"/>
+      <text x="440" y="325" text-anchor="middle" font-size="12" font-weight="bold" fill="#155724">Fargate Task N</text>
+      <text x="440" y="342" text-anchor="middle" font-size="11" fill="#6c757d">add as needed</text>
+
+      <!-- Arrows: ALB -> Tasks -->
+      <line x1="290" y1="185" x2="360" y2="60" stroke="#e67e22" stroke-width="1.5"/>
+      <line x1="290" y1="195" x2="360" y2="150" stroke="#e67e22" stroke-width="1.5"/>
+      <line x1="290" y1="205" x2="360" y2="240" stroke="#e67e22" stroke-width="1.5"/>
+      <line x1="290" y1="215" x2="360" y2="330" stroke="#e67e22" stroke-width="1.5" stroke-dasharray="4"/>
+
+      <!-- Database -->
+      <rect x="620" y="100" width="140" height="80" rx="8" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="2"/>
+      <text x="690" y="130" text-anchor="middle" font-size="13" font-weight="bold" fill="#6a1b9a">RDS Primary</text>
+      <text x="690" y="150" text-anchor="middle" font-size="11" fill="#6a1b9a">PostgreSQL</text>
+      <text x="690" y="168" text-anchor="middle" font-size="10" fill="#9c27b0">pg_cron runs here</text>
+
+      <rect x="620" y="220" width="140" height="60" rx="8" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="2" stroke-dasharray="6"/>
+      <text x="690" y="245" text-anchor="middle" font-size="12" font-weight="bold" fill="#6a1b9a">RDS Standby</text>
+      <text x="690" y="262" text-anchor="middle" font-size="10" fill="#9c27b0">Multi-AZ (hot spare)</text>
+
+      <!-- Arrow: Primary -> Standby -->
+      <line x1="690" y1="180" x2="690" y2="220" stroke="#7b1fa2" stroke-width="1.5" stroke-dasharray="4"/>
+      <text x="735" y="205" font-size="10" fill="#7b1fa2">sync</text>
+
+      <!-- Arrows: Tasks -> DB -->
+      <line x1="520" y1="60" x2="620" y2="130" stroke="#28a745" stroke-width="1.5" marker-end="url(#arrow20a)"/>
+      <line x1="520" y1="150" x2="620" y2="140" stroke="#28a745" stroke-width="1.5" marker-end="url(#arrow20a)"/>
+      <line x1="520" y1="240" x2="620" y2="150" stroke="#28a745" stroke-width="1.5" marker-end="url(#arrow20a)"/>
+
+      <!-- Subscribers -->
+      <rect x="620" y="330" width="140" height="60" rx="8" fill="#fde2cc" stroke="#e67e22" stroke-width="2"/>
+      <text x="690" y="355" text-anchor="middle" font-size="12" font-weight="bold" fill="#7d4600">Subscriber</text>
+      <text x="690" y="372" text-anchor="middle" font-size="12" font-weight="bold" fill="#7d4600">Services</text>
+
+      <!-- Arrows: Tasks -> Subscribers -->
+      <line x1="520" y1="250" x2="620" y2="350" stroke="#e67e22" stroke-width="1.5" marker-end="url(#arrow20a)" stroke-dasharray="4"/>
+      <text x="555" y="310" font-size="10" fill="#e67e22" transform="rotate(25,555,310)">callbacks</text>
+
+      <!-- Legend -->
+      <text x="50" y="385" font-size="11" fill="#495057" font-weight="bold">SKIP LOCKED ensures no two tasks process the same schedule</text>
+      <text x="50" y="405" font-size="11" fill="#6c757d">Dashed borders = optional / added as needed</text>
+
+      <defs>
+        <marker id="arrow20a" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" fill="#6c757d"/>
+        </marker>
+      </defs>
+    </svg>
+  </div>
+</section>
+
+<!-- ============================================================
+     SECTION 21: Partial Indexes
+     ============================================================ -->
+<section id="partial-indexes">
+  <h2>21. Partial Indexes</h2>
+
+  <div class="card highlight-blue">
+    <h3>The Phone Book Analogy</h3>
+    <p>Imagine a phone book for a city of <strong>1 million people</strong>. That is a huge book. Now, imagine you only ever look up <strong>doctors</strong>. Would you want to flip through all 1 million entries every time? Of course not.</p>
+    <p>A <strong>partial index</strong> is like making a tiny phone book that contains <em>only the doctors</em>. Maybe there are only 100 doctors in the city. Now your lookup goes from scanning 1 million entries to scanning 100. That is the power of a partial index.</p>
+  </div>
+
+  <h3>Regular Index vs. Partial Index</h3>
+  <div class="card-grid">
+    <div class="card">
+      <h4>Regular Index</h4>
+      <p>Indexes <strong>every single row</strong> in the table. If you have 1 million schedules, the index has 1 million entries.</p>
+      <div class="code-label">Regular index (indexes all rows)</div>
+<pre>CREATE INDEX idx_schedules_status
+ON schedules (status);</pre>
+      <p>Like a complete phone book: comprehensive but bulky.</p>
+    </div>
+
+    <div class="card highlight-green">
+      <h4>Partial Index</h4>
+      <p>Indexes <strong>only the rows that match a condition</strong>. If only 100 out of 1 million schedules are in "Ready" status, the index has just 100 entries.</p>
+      <div class="code-label">Partial index (only "Ready" rows)</div>
+<pre>CREATE INDEX idx_schedules_ready
+ON schedules (ready_at)
+WHERE status = 'Ready';</pre>
+      <p>Like a phone book with only doctors: tiny and lightning fast.</p>
+    </div>
+  </div>
+
+  <h3>Why This Matters for Our Scheduler</h3>
+  <div class="card highlight-purple">
+    <p>Think about our schedule data over time:</p>
+    <table>
+      <thead>
+        <tr>
+          <th>Status</th>
+          <th>Typical Count</th>
+          <th>Do We Query These?</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>Completed</code></td>
+          <td>~950,000</td>
+          <td>Rarely (historical queries only)</td>
+        </tr>
+        <tr>
+          <td><code>Pending</code></td>
+          <td>~49,800</td>
+          <td>Once per minute by pg_cron</td>
+        </tr>
+        <tr>
+          <td><code>Ready</code></td>
+          <td>~100</td>
+          <td>Constantly (every 1s by NOTIFY, every 30s by polling)</td>
+        </tr>
+        <tr>
+          <td><code>Processing</code></td>
+          <td>~100</td>
+          <td>Every 5 min by recovery check</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>We query "Ready" schedules the most often, but they are the <strong>tiniest fraction</strong> of the data. A partial index on <code>WHERE status = 'Ready'</code> means those queries scan 100 rows instead of 1 million. That is <strong>10,000x less work</strong> for the database.</p>
+  </div>
+
+  <h3>All Partial Indexes in Our System</h3>
+  <div class="code-label">Partial indexes used by the scheduler</div>
+<pre>-- Used by FallbackPolling and ReadyStateService (most frequent)
+CREATE INDEX idx_schedules_ready
+ON schedules (ready_at)
+WHERE status = 'Ready';
+
+-- Used by pg_cron to find schedules that should become Ready
+CREATE INDEX idx_schedules_pending
+ON schedules (ready_at)
+WHERE status = 'Pending';
+
+-- Used by recover_stuck_schedules every 5 minutes
+CREATE INDEX idx_schedules_processing
+ON schedules (updated_at)
+WHERE status = 'Processing';</pre>
+
+  <div class="alert alert-success">
+    <strong>The result:</strong> Each partial index is tiny because it only covers the rows we actually care about. As completed schedules pile up (hundreds of thousands, millions), the indexes stay small. Query performance remains constant regardless of how much historical data exists. This is one of those rare optimizations that is both simple and enormously effective.
+  </div>
+
+  <div class="card">
+    <h4>How PostgreSQL Uses a Partial Index</h4>
+    <p>When you run a query, PostgreSQL checks if the query's WHERE clause matches any partial index. If it does, it uses the small index instead of scanning the full table.</p>
+    <div class="code-label">This query automatically uses our partial index</div>
+<pre>SELECT * FROM schedules
+WHERE status = 'Ready'           -- matches the partial index condition!
+  AND ready_at &lt;= now()
+ORDER BY ready_at
+FOR UPDATE SKIP LOCKED
+LIMIT 10;</pre>
+    <p>PostgreSQL thinks: "I have a partial index for <code>status = 'Ready'</code> that is only 100 entries. I will use that instead of looking through 1 million rows." This happens automatically &mdash; you do not need to tell PostgreSQL to use it.</p>
+  </div>
+</section>
+
+<!-- ============================================================
+     SECTION 22: Summary
+     ============================================================ -->
+<section id="summary">
+  <h2>22. Summary</h2>
+
+  <p>Let us bring everything together. Here is a complete reference of every major concept, number, and mechanism in our scheduler service.</p>
+
+  <h3>Complete Reference Table</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Component</th>
+        <th>What It Does</th>
+        <th>Interval / Value</th>
+        <th>Type</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>pg_cron</strong></td>
+        <td>Moves Pending schedules to Ready</td>
+        <td>Every 1 minute</td>
+        <td>Layer 1 (coarse)</td>
+      </tr>
+      <tr>
+        <td><strong>ReadyStateService</strong></td>
+        <td>Real-time detection via LISTEN/NOTIFY</td>
+        <td>&lt; 1 second</td>
+        <td>Layer 2 (real-time)</td>
+      </tr>
+      <tr>
+        <td><strong>FallbackPolling</strong></td>
+        <td>Catches missed notifications</td>
+        <td>Every 30 seconds</td>
+        <td>Layer 3 (safety net)</td>
+      </tr>
+      <tr>
+        <td><strong>recover_stuck_schedules</strong></td>
+        <td>Resets orphaned Processing schedules</td>
+        <td>Every 5 minutes</td>
+        <td>Recovery</td>
+      </tr>
+      <tr>
+        <td><strong>Ready Window</strong></td>
+        <td>Buffer before schedule is due</td>
+        <td>5 minutes</td>
+        <td>Configuration</td>
+      </tr>
+      <tr>
+        <td><strong>SemaphoreSlim</strong></td>
+        <td>Limits concurrent callbacks per instance</td>
+        <td>5 concurrent</td>
+        <td>Throttling</td>
+      </tr>
+      <tr>
+        <td><strong>Version column</strong></td>
+        <td>Optimistic concurrency control</td>
+        <td>Increments on update</td>
+        <td>Safety</td>
+      </tr>
+      <tr>
+        <td><strong>SKIP LOCKED</strong></td>
+        <td>Prevents two workers grabbing same row</td>
+        <td>Per query</td>
+        <td>Safety</td>
+      </tr>
+      <tr>
+        <td><strong>Partial Indexes</strong></td>
+        <td>Index only rows by status</td>
+        <td>~100 rows vs ~1M</td>
+        <td>Performance</td>
+      </tr>
+      <tr>
+        <td><strong>API Response</strong></td>
+        <td>HTTP request/response time</td>
+        <td>&lt; 50ms</td>
+        <td>Performance</td>
+      </tr>
+      <tr>
+        <td><strong>RDS Multi-AZ</strong></td>
+        <td>Database failover protection</td>
+        <td>~60 seconds</td>
+        <td>Fault Tolerance</td>
+      </tr>
+      <tr>
+        <td><strong>409 Conflict</strong></td>
+        <td>Duplicate schedule prevention</td>
+        <td>Instant</td>
+        <td>Safety</td>
+      </tr>
+      <tr>
+        <td><strong>Fargate + ALB</strong></td>
+        <td>Horizontal scaling of app instances</td>
+        <td>N tasks</td>
+        <td>Scaling</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>Key Takeaways</h3>
+  <div class="card-grid">
+    <div class="card highlight-green">
+      <h4>1. Three Layers Are Better Than One</h4>
+      <p>pg_cron provides the heartbeat (1 min). LISTEN/NOTIFY provides real-time speed (&lt; 1s). FallbackPolling provides the safety net (30s). If any single layer fails, the others compensate. No schedule is ever lost.</p>
+    </div>
+
+    <div class="card highlight-blue">
+      <h4>2. PostgreSQL Does the Heavy Lifting</h4>
+      <p>Instead of building complex distributed systems, we lean on PostgreSQL features: pg_cron, LISTEN/NOTIFY, SKIP LOCKED, partial indexes, unique constraints. The database is the source of truth and the coordination engine.</p>
+    </div>
+
+    <div class="card highlight-purple">
+      <h4>3. Optimistic Beats Pessimistic</h4>
+      <p>Optimistic concurrency (version column) lets multiple instances work in parallel without locking each other out. Only the rare collision pays a penalty. This is why the system scales horizontally.</p>
+    </div>
+
+    <div class="card highlight-orange">
+      <h4>4. Partial Indexes Keep It Fast Forever</h4>
+      <p>As data grows from thousands to millions of rows, query performance stays constant because partial indexes only cover the tiny "active" subset. The completed history does not slow anything down.</p>
+    </div>
+
+    <div class="card highlight-green">
+      <h4>5. Design for Failure, Not Just Success</h4>
+      <p>Every failure scenario has a documented recovery path. Crash recovery, missed notifications, race conditions, subscriber failures, database failovers &mdash; each one is handled. This is what makes the system production-ready.</p>
+    </div>
+
+    <div class="card highlight-blue">
+      <h4>6. Simple Scales Better</h4>
+      <p>Fargate for horizontal app scaling. RDS for managed database. SemaphoreSlim(5) for backpressure. No message queues, no Redis, no complex orchestration. Fewer moving parts means fewer things that can break.</p>
+    </div>
+  </div>
+
+  <h3>Complete System Flow</h3>
+  <div class="diagram-container">
+    <div class="diagram-title">The Full Picture: Schedule Lifecycle from Creation to Notification</div>
+    <svg viewBox="0 0 960 620" style="width:100%;max-width:960px;font-family:sans-serif;">
+      <rect x="0" y="0" width="960" height="620" rx="12" fill="#f8f9fa" stroke="#dee2e6" stroke-width="1"/>
+
+      <defs>
+        <marker id="arrowS" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" fill="#495057"/>
+        </marker>
+        <marker id="arrowGreen" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" fill="#28a745"/>
+        </marker>
+        <marker id="arrowPurple" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" fill="#6f42c1"/>
+        </marker>
+        <marker id="arrowOrange" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" fill="#e67e22"/>
+        </marker>
+        <marker id="arrowRed" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" fill="#dc3545"/>
+        </marker>
+      </defs>
+
+      <!-- Title labels for layers -->
+      <text x="20" y="30" font-size="12" font-weight="bold" fill="#6c757d">EXTERNAL</text>
+      <text x="20" y="130" font-size="12" font-weight="bold" fill="#6c757d">LAYER 1: pg_cron (1 min)</text>
+      <text x="20" y="240" font-size="12" font-weight="bold" fill="#6c757d">LAYER 2: LISTEN/NOTIFY (&lt;1s)</text>
+      <text x="20" y="360" font-size="12" font-weight="bold" fill="#6c757d">LAYER 3: FallbackPolling (30s)</text>
+      <text x="20" y="470" font-size="12" font-weight="bold" fill="#6c757d">PROCESSING</text>
+      <text x="20" y="565" font-size="12" font-weight="bold" fill="#6c757d">RECOVERY</text>
+
+      <!-- Horizontal divider lines -->
+      <line x1="15" y1="110" x2="945" y2="110" stroke="#dee2e6" stroke-width="1" stroke-dasharray="4"/>
+      <line x1="15" y1="220" x2="945" y2="220" stroke="#dee2e6" stroke-width="1" stroke-dasharray="4"/>
+      <line x1="15" y1="340" x2="945" y2="340" stroke="#dee2e6" stroke-width="1" stroke-dasharray="4"/>
+      <line x1="15" y1="450" x2="945" y2="450" stroke="#dee2e6" stroke-width="1" stroke-dasharray="4"/>
+      <line x1="15" y1="545" x2="945" y2="545" stroke="#dee2e6" stroke-width="1" stroke-dasharray="4"/>
+
+      <!-- Step 1: API Client -->
+      <rect x="60" y="45" width="130" height="50" rx="8" fill="#e3f2fd" stroke="#1976d2" stroke-width="2"/>
+      <text x="125" y="68" text-anchor="middle" font-size="13" font-weight="bold" fill="#1565c0">API Client</text>
+      <text x="125" y="83" text-anchor="middle" font-size="11" fill="#1976d2">POST /schedules</text>
+
+      <!-- Arrow 1 -->
+      <line x1="190" y1="70" x2="260" y2="70" stroke="#495057" stroke-width="2" marker-end="url(#arrowS)"/>
+      <text x="225" y="62" text-anchor="middle" font-size="10" fill="#6c757d">&lt;50ms</text>
+
+      <!-- Step 2: Schedule Created -->
+      <rect x="260" y="45" width="160" height="50" rx="8" fill="#d4edda" stroke="#28a745" stroke-width="2"/>
+      <text x="340" y="68" text-anchor="middle" font-size="13" font-weight="bold" fill="#155724">Schedule Created</text>
+      <text x="340" y="83" text-anchor="middle" font-size="11" fill="#28a745">status = Pending</text>
+
+      <!-- Step 3: Duplicate check -->
+      <rect x="480" y="45" width="160" height="50" rx="8" fill="#fce4ec" stroke="#dc3545" stroke-width="2"/>
+      <text x="560" y="68" text-anchor="middle" font-size="13" font-weight="bold" fill="#c62828">Duplicate?</text>
+      <text x="560" y="83" text-anchor="middle" font-size="11" fill="#dc3545">409 Conflict</text>
+      <line x1="420" y1="55" x2="480" y2="55" stroke="#dc3545" stroke-width="1.5" stroke-dasharray="4" marker-end="url(#arrowRed)"/>
+      <text x="450" y="48" text-anchor="middle" font-size="10" fill="#dc3545">if dup</text>
+
+      <!-- Arrow down to pg_cron -->
+      <line x1="340" y1="95" x2="340" y2="145" stroke="#28a745" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+      <!-- Step 4: pg_cron -->
+      <rect x="240" y="145" width="200" height="55" rx="8" fill="#fff3cd" stroke="#ffc107" stroke-width="2"/>
+      <text x="340" y="168" text-anchor="middle" font-size="13" font-weight="bold" fill="#856404">pg_cron (every 1 min)</text>
+      <text x="340" y="185" text-anchor="middle" font-size="11" fill="#856404">ready_at within 5 min?</text>
+      <text x="340" y="200" text-anchor="middle" font-size="11" fill="#856404">Pending → Ready + NOTIFY</text>
+
+      <!-- Arrow: pg_cron to NOTIFY -->
+      <line x1="340" y1="200" x2="340" y2="258" stroke="#6f42c1" stroke-width="2" marker-end="url(#arrowPurple)"/>
+
+      <!-- Partial index annotation -->
+      <rect x="500" y="150" width="180" height="45" rx="6" fill="#f3e5f5" stroke="#9c27b0" stroke-width="1" stroke-dasharray="4"/>
+      <text x="590" y="170" text-anchor="middle" font-size="11" fill="#6a1b9a">Partial Index</text>
+      <text x="590" y="185" text-anchor="middle" font-size="10" fill="#9c27b0">WHERE status='Pending'</text>
+      <line x1="440" y1="172" x2="500" y2="172" stroke="#9c27b0" stroke-width="1" stroke-dasharray="3"/>
+
+      <!-- Step 5: LISTEN/NOTIFY -->
+      <rect x="240" y="258" width="200" height="55" rx="8" fill="#d6d8f8" stroke="#6f42c1" stroke-width="2"/>
+      <text x="340" y="281" text-anchor="middle" font-size="13" font-weight="bold" fill="#4a2d82">ReadyStateService</text>
+      <text x="340" y="298" text-anchor="middle" font-size="11" fill="#6f42c1">LISTEN schedule_ready</text>
+      <text x="255" y="328" font-size="11" fill="#6f42c1">Picks up in &lt; 1 second</text>
+
+      <!-- Step 6: FallbackPolling -->
+      <rect x="240" y="370" width="200" height="55" rx="8" fill="#fde2cc" stroke="#e67e22" stroke-width="2"/>
+      <text x="340" y="393" text-anchor="middle" font-size="13" font-weight="bold" fill="#7d4600">FallbackPolling</text>
+      <text x="340" y="410" text-anchor="middle" font-size="11" fill="#e67e22">SELECT ... SKIP LOCKED</text>
+      <text x="255" y="438" font-size="11" fill="#e67e22">Catches missed NOTIFY in &lt; 30s</text>
+
+      <!-- Arrow from NOTIFY missed to Fallback -->
+      <line x1="440" y1="290" x2="500" y2="290" stroke="#dc3545" stroke-width="1.5" stroke-dasharray="4"/>
+      <text x="520" y="285" font-size="10" fill="#dc3545">if missed</text>
+      <line x1="540" y1="290" x2="540" y2="395" stroke="#dc3545" stroke-width="1.5" stroke-dasharray="4"/>
+      <line x1="540" y1="395" x2="440" y2="395" stroke="#dc3545" stroke-width="1.5" marker-end="url(#arrowRed)"/>
+
+      <!-- Partial index annotation for Fallback -->
+      <rect x="500" y="370" width="180" height="45" rx="6" fill="#f3e5f5" stroke="#9c27b0" stroke-width="1" stroke-dasharray="4"/>
+      <text x="590" y="390" text-anchor="middle" font-size="11" fill="#6a1b9a">Partial Index</text>
+      <text x="590" y="405" text-anchor="middle" font-size="10" fill="#9c27b0">WHERE status='Ready'</text>
+
+      <!-- Arrow to Processing -->
+      <line x1="340" y1="313" x2="340" y2="480" stroke="#495057" stroke-width="2" marker-end="url(#arrowS)"/>
+      <line x1="340" y1="425" x2="340" y2="480" stroke="#495057" stroke-width="0" marker-end="url(#arrowS)"/>
+
+      <!-- Step 7: Processing -->
+      <rect x="240" y="480" width="200" height="50" rx="8" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+      <text x="340" y="502" text-anchor="middle" font-size="13" font-weight="bold" fill="#1b5e20">Process Schedule</text>
+      <text x="340" y="518" text-anchor="middle" font-size="11" fill="#2e7d32">version++ (optimistic lock)</text>
+
+      <!-- SemaphoreSlim annotation -->
+      <rect x="500" y="480" width="180" height="45" rx="6" fill="#e3f2fd" stroke="#1976d2" stroke-width="1" stroke-dasharray="4"/>
+      <text x="590" y="498" text-anchor="middle" font-size="11" fill="#1565c0">SemaphoreSlim(5)</text>
+      <text x="590" y="513" text-anchor="middle" font-size="10" fill="#1976d2">max 5 concurrent</text>
+      <line x1="440" y1="505" x2="500" y2="505" stroke="#1976d2" stroke-width="1" stroke-dasharray="3"/>
+
+      <!-- Arrow to Callback -->
+      <line x1="440" y1="505" x2="720" y2="505" stroke="#e67e22" stroke-width="0"/>
+      <line x1="340" y1="530" x2="340" y2="565" stroke="#495057" stroke-width="2"/>
+
+      <!-- Step 8: Callback to Subscriber -->
+      <rect x="720" y="480" width="200" height="50" rx="8" fill="#fff3e0" stroke="#e67e22" stroke-width="2"/>
+      <text x="820" y="502" text-anchor="middle" font-size="13" font-weight="bold" fill="#e65100">HTTP Callback</text>
+      <text x="820" y="518" text-anchor="middle" font-size="11" fill="#e67e22">to subscriber URL</text>
+      <line x1="440" y1="505" x2="720" y2="505" stroke="#e67e22" stroke-width="2" marker-end="url(#arrowOrange)"/>
+
+      <!-- Completed -->
+      <rect x="720" y="555" width="120" height="40" rx="8" fill="#d4edda" stroke="#28a745" stroke-width="2"/>
+      <text x="780" y="580" text-anchor="middle" font-size="13" font-weight="bold" fill="#155724">Completed</text>
+      <line x1="820" y1="530" x2="820" y2="555" stroke="#28a745" stroke-width="1.5" marker-end="url(#arrowGreen)"/>
+      <text x="838" y="545" font-size="10" fill="#28a745">200 OK</text>
+
+      <!-- Failed -->
+      <rect x="860" y="555" width="80" height="40" rx="8" fill="#fce4ec" stroke="#dc3545" stroke-width="2"/>
+      <text x="900" y="580" text-anchor="middle" font-size="13" font-weight="bold" fill="#c62828">Logged</text>
+      <line x1="880" y1="530" x2="900" y2="555" stroke="#dc3545" stroke-width="1.5" marker-end="url(#arrowRed)"/>
+      <text x="910" y="545" font-size="10" fill="#dc3545">500/timeout</text>
+
+      <!-- Recovery -->
+      <rect x="100" y="570" width="250" height="40" rx="8" fill="#ffebee" stroke="#dc3545" stroke-width="2"/>
+      <text x="225" y="590" text-anchor="middle" font-size="12" font-weight="bold" fill="#c62828">recover_stuck_schedules (every 5 min)</text>
+      <text x="225" y="560" text-anchor="middle" font-size="10" fill="#dc3545">If app crashes during processing, reset stuck rows back to Ready</text>
+
+      <!-- Arrow: Recovery back up -->
+      <line x1="100" y1="585" x2="60" y2="585" stroke="#dc3545" stroke-width="1.5"/>
+      <line x1="60" y1="585" x2="60" y2="285" stroke="#dc3545" stroke-width="1.5"/>
+      <line x1="60" y1="285" x2="240" y2="285" stroke="#dc3545" stroke-width="1.5" marker-end="url(#arrowRed)"/>
+      <text x="50" y="440" font-size="10" fill="#dc3545" transform="rotate(-90,50,440)">reset to Ready</text>
+    </svg>
+  </div>
+
+  <div class="alert alert-success">
+    <strong>That is the complete picture.</strong> From the moment a client creates a schedule, through the three-layer detection system, to the final callback delivery and failure recovery &mdash; every piece works together to ensure that <strong>every schedule fires, even when things go wrong</strong>. The system is simple (PostgreSQL-only, no message queues), scalable (Fargate horizontal, RDS vertical), and resilient (every failure has a recovery path).
+  </div>
+</section>

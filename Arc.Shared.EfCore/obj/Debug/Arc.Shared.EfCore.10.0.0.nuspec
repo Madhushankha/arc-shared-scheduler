@@ -1,0 +1,26 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2012/06/nuspec.xsd">
+  <metadata>
+    <id>Arc.Shared.EfCore</id>
+    <version>10.0.0</version>
+    <authors>Arc.Inc</authors>
+    <requireLicenseAcceptance>true</requireLicenseAcceptance>
+    <license type="file">MITLICENSE.txt</license>
+    <licenseUrl>https://aka.ms/deprecateLicenseUrl</licenseUrl>
+    <description>Arc Shared EfCore</description>
+    <copyright>Arc 2024</copyright>
+    <repository type="git" />
+    <dependencies>
+      <group targetFramework="net10.0">
+        <dependency id="Microsoft.EntityFrameworkCore" version="10.0.3" exclude="Build,Analyzers" />
+        <dependency id="Microsoft.EntityFrameworkCore.Relational" version="10.0.3" exclude="Build,Analyzers" />
+      </group>
+    </dependencies>
+  </metadata>
+  <files>
+    <file src="c:\Users\mplah\OneDrive\Desktop\arc-scheduler-service\Arc.Shared.EfCore\bin\Debug\net10.0\Arc.Shared.EfCore.runtimeconfig.json" target="lib\net10.0\Arc.Shared.EfCore.runtimeconfig.json" />
+    <file src="c:\Users\mplah\OneDrive\Desktop\arc-scheduler-service\Arc.Shared.EfCore\bin\Debug\net10.0\Arc.Shared.EfCore.dll" target="lib\net10.0\Arc.Shared.EfCore.dll" />
+    <file src="c:\Users\mplah\OneDrive\Desktop\arc-scheduler-service\Arc.Shared.EfCore\bin\Debug\net10.0\Arc.Shared.EfCore.xml" target="lib\net10.0\Arc.Shared.EfCore.xml" />
+    <file src="c:\Users\mplah\OneDrive\Desktop\arc-scheduler-service\Arc.Shared.EfCore\Licenses\MITLICENSE.txt" target="MITLICENSE.txt" />
+  </files>
+</package>

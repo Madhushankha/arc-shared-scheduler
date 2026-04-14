@@ -1,0 +1,198 @@
+@page "/"
+@rendermode InteractiveServer
+@using Arc.Shared.Scheduler.Services
+@using Arc.Shared.Scheduler.DTOs.Responses
+@inject ISchedulerStatsService StatsService
+@implements IDisposable
+
+<div class="page-header">
+    <div style="display: flex; justify-content: space-between; align-items: center;">
+        <div>
+            <h1>Dashboard</h1>
+            <p>Real-time overview of all scheduled jobs</p>
+        </div>
+        <div class="auto-refresh">
+            <span class="auto-refresh-dot"></span>
+            Auto-refresh 5s
+        </div>
+    </div>
+</div>
+
+@if (_error is not null)
+{
+    <div class="error-banner">@_error</div>
+}
+
+@if (_stats is null)
+{
+    <div class="loading">
+        <div class="loading-spinner"></div>
+        <div>Loading dashboard...</div>
+    </div>
+}
+else
+{
+    <!-- Stat Cards -->
+    <div class="stat-grid">
+        <div class="stat-card">
+            <div class="stat-number text-dark">@_stats.TotalSchedules</div>
+            <div class="stat-label">Total</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-number text-primary">@_stats.Active</div>
+            <div class="stat-label">Active</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-number text-purple">@_stats.Ready</div>
+            <div class="stat-label">Ready</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-number text-indigo">@_stats.Executing</div>
+            <div class="stat-label">Executing</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-number text-success">@_stats.Completed</div>
+            <div class="stat-label">Completed</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-number text-gray">@_stats.Cancelled</div>
+            <div class="stat-label">Cancelled</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-number text-warning">@_stats.Expired</div>
+            <div class="stat-label">Expired</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-number text-danger">@_stats.Failed</div>
+            <div class="stat-label">Failed</div>
+        </div>
+    </div>
+
+    <!-- System Stats -->
+    @if (_systemStats is not null && _systemStats.Count > 0)
+    {
+        <div class="section">
+            <h2 class="section-title">Systems</h2>
+            <div class="system-grid">
+                @foreach (var sys in _systemStats)
+                {
+                    <div class="system-card" @onclick="() => NavigateToSystem(sys.System)">
+                        <h3>@sys.System</h3>
+                        <div class="system-stats">
+                            <div class="system-stat">
+                                <div class="stat-number text-dark">@sys.Total</div>
+                                <div class="stat-label">Total</div>
+                            </div>
+                            <div class="system-stat">
+                                <div class="stat-number text-primary">@sys.Active</div>
+                                <div class="stat-label">Active</div>
+                            </div>
+                            <div class="system-stat">
+                                <div class="stat-number text-success">@sys.Completed</div>
+                                <div class="stat-label">Completed</div>
+                            </div>
+                            <div class="system-stat">
+                                <div class="stat-number text-danger">@sys.Failed</div>
+                                <div class="stat-label">Failed</div>
+                            </div>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+
+    <!-- Recent Executions -->
+    @if (_recentExecutions is not null && _recentExecutions.Count > 0)
+    {
+        <div class="section">
+            <h2 class="section-title">Recent Executions</h2>
+            <div class="table-container">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Schedule ID</th>
+                            <th>#</th>
+                            <th>Outcome</th>
+                            <th>Executed At</th>
+                            <th>Duration</th>
+                            <th>Trigger</th>
+                            <th>Error</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var exec in _recentExecutions)
+                        {
+                            <tr>
+                                <td class="mono">@exec.ScheduleId.ToString()[..8]...</td>
+                                <td>@exec.ExecutionNumber</td>
+                                <td><span class="badge @GetOutcomeBadge(exec.Outcome)">@exec.Outcome</span></td>
+                                <td>@exec.ExecutedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                                <td>@(exec.DurationMs.HasValue ? $"{exec.DurationMs}ms" : "-")</td>
+                                <td>@exec.TriggerSource</td>
+                                <td style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="@exec.ErrorMessage">
+                                    @(exec.ErrorMessage ?? "-")
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+}
+
+@code {
+    [Inject] private NavigationManager Navigation { get; set; } = default!;
+
+    private DashboardStatsResponse? _stats;
+    private List<SystemStatsResponse>? _systemStats;
+    private List<ScheduleExecutionResponse>? _recentExecutions;
+    private string? _error;
+    private Timer? _timer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadDataAsync();
+        _timer = new Timer(async _ =>
+        {
+            await LoadDataAsync();
+            await InvokeAsync(StateHasChanged);
+        }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+    }
+
+    private async Task LoadDataAsync()
+    {
+        try
+        {
+            _stats = await StatsService.GetDashboardStatsAsync();
+            _systemStats = await StatsService.GetSystemStatsAsync();
+            _recentExecutions = await StatsService.GetRecentExecutionsAsync(20);
+            _error = null;
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load data: {ex.Message}";
+        }
+    }
+
+    private void NavigateToSystem(string system)
+    {
+        Navigation.NavigateTo($"/schedules?system={Uri.EscapeDataString(system)}");
+    }
+
+    private static string GetOutcomeBadge(string outcome) => outcome.ToLowerInvariant() switch
+    {
+        "success" or "completed" => "badge-completed",
+        "failed" or "error" => "badge-failed",
+        "executing" => "badge-executing",
+        "cancelled" => "badge-cancelled",
+        "expired" => "badge-expired",
+        _ => "badge-active"
+    };
+
+    public void Dispose()
+    {
+        _timer?.Dispose();
+    }
+}

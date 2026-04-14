@@ -1,0 +1,92 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>Arc.Shared.Scheduler</name>
+    </assembly>
+    <members>
+        <member name="P:Arc.Shared.Scheduler.Configuration.SchedulerOptions.EnableCronService">
+            <summary>
+            Enable the in-process ScheduleCronService (alternative to pg_cron).
+            Set to true when pg_cron is NOT available (local dev, non-RDS).
+            Default: false (assumes pg_cron is handling it).
+            Can be overridden via env var: Scheduler__EnableCronService=true
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Scheduler.Configuration.SchedulerServiceCollectionExtensions.AddArcScheduler(Microsoft.Extensions.DependencyInjection.IServiceCollection,System.Action{Arc.Shared.Scheduler.Configuration.SchedulerOptions})">
+            <summary>
+            Register Arc.Shared.Scheduler services, background workers, and database.
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Scheduler.Configuration.SchedulerServiceCollectionExtensions.AddScheduleHandler``1(Microsoft.Extensions.DependencyInjection.IServiceCollection,System.String)">
+            <summary>
+            Register an IScheduleHandler for a specific schedule type.
+            When a schedule of this type fires, this handler will be called in-process.
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Scheduler.Configuration.SchedulerServiceCollectionExtensions.AddArcSchedulerApi(Microsoft.Extensions.DependencyInjection.IMvcBuilder)">
+            <summary>
+            Optionally expose the SchedulesController API endpoints.
+            Call this in addition to AddArcScheduler() if you want REST API access.
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Scheduler.Configuration.SchedulerServiceCollectionExtensions.AddArcSchedulerCronService(Microsoft.Extensions.DependencyInjection.IServiceCollection)">
+            <summary>
+            Manually enable ScheduleCronService (alternative to pg_cron).
+            Prefer using opts.EnableCronService = true in AddArcScheduler() instead.
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Scheduler.Configuration.HandlerRegistrationOptions">
+            <summary>
+            Internal options to collect handler registrations during DI setup.
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Scheduler.HandlerRegistry">
+            <summary>
+            Maps schedule type strings to IScheduleHandler implementations.
+            Populated during DI registration via AddScheduleHandler&lt;T&gt;().
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Scheduler.Infrastructure.BackgroundServices.ScheduleCronService">
+             <summary>
+             Alternative to pg_cron Layer 1.
+             Use this when pg_cron is NOT available (local dev, non-RDS PostgreSQL).
+            
+             Does two things on a loop:
+               1. Promotes Active → Ready (every 60 seconds) — same as promote_to_ready()
+               2. Recovers stuck Executing schedules (every 5 minutes) — same as recover_stuck_schedules()
+            
+             Register with: services.AddArcSchedulerPromotion();
+             Do NOT use this AND pg_cron at the same time — pick one.
+             </summary>
+        </member>
+        <member name="T:Arc.Shared.Scheduler.Infrastructure.SchedulerStartupHostedService">
+            <summary>
+            Runs on startup to: apply handler registrations and run DB migrations.
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Scheduler.IScheduleHandler">
+            <summary>
+            Implement this interface to handle scheduled events in-process.
+            Register with: services.AddScheduleHandler&lt;MyHandler&gt;("my_type");
+            </summary>
+        </member>
+        <member name="T:Arc.Shared.Scheduler.ScheduleContext">
+            <summary>
+            Context passed to IScheduleHandler when a schedule fires.
+            Contains the schedule metadata and payload.
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Scheduler.ScheduleContext.GetPayload``1">
+            <summary>
+            Deserialize the payload JSON into a strongly-typed object.
+            </summary>
+        </member>
+        <member name="M:Arc.Shared.Scheduler.Services.SchedulerService.ClaimAndProcessAsync(System.Guid,System.String,System.Threading.CancellationToken)">
+            <summary>
+            Claim + load + process — single method for ALL execution paths.
+            Uses UoW.ExecuteSqlReturningAsync — mockable for unit tests.
+            Round-trips: claim+load(1) → handler runs → final update+execution(1) = 2 total
+            </summary>
+        </member>
+    </members>
+</doc>

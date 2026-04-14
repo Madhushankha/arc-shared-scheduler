@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dotnet test:*)",
+      "Bash(pg_isready -h localhost -p 5432)",
+      "Bash(\"/c/Program Files/PostgreSQL/17/bin/pg_isready.exe\" -h localhost -p 5432)",
+      "Bash(\"/c/Program Files/PostgreSQL/16/bin/pg_isready.exe\" -h localhost -p 5432)",
+      "Bash(\"/c/Program Files/PostgreSQL/15/bin/pg_isready.exe\" -h localhost -p 5432)",
+      "Read(//c/Program Files/PostgreSQL//**)",
+      "Read(//c/Program Files \\(x86\\)/**)",
+      "Bash(where psql:*)",
+      "Bash(\"/c/Program Files/PostgreSQL/18/bin/pg_isready.exe\" -h localhost -p 5432)",
+      "Bash(\"/c/Program Files/PostgreSQL/18/bin/psql.exe\" -h localhost -p 5432 -U postgres -c \"SELECT datname FROM pg_database WHERE datname = 'scheduler_db';\")",
+      "Bash(PGPASSWORD=root \"/c/Program Files/PostgreSQL/18/bin/psql.exe\" -h localhost -p 5432 -U postgres -c \"SELECT datname FROM pg_database WHERE datname = 'scheduler_db';\")"
+    ]
+  }
+}

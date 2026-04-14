@@ -1,0 +1,33 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2012/06/nuspec.xsd">
+  <metadata>
+    <id>Arc.Shared.Logger</id>
+    <version>1.0.0</version>
+    <authors>Arc.Inc</authors>
+    <requireLicenseAcceptance>true</requireLicenseAcceptance>
+    <license type="file">MITLICENSE.txt</license>
+    <licenseUrl>https://aka.ms/deprecateLicenseUrl</licenseUrl>
+    <description>Arc Log handler</description>
+    <copyright>Arc 2026</copyright>
+    <repository type="git" />
+    <dependencies>
+      <group targetFramework="net10.0">
+        <dependency id="AWSSDK.CloudWatchLogs" version="4.0.14.5" exclude="Build,Analyzers" />
+        <dependency id="Microsoft.ApplicationInsights" version="2.22.0" exclude="Build,Analyzers" />
+        <dependency id="Microsoft.ApplicationInsights.AspNetCore" version="2.22.0" exclude="Build,Analyzers" />
+        <dependency id="Microsoft.Azure.Functions.Extensions" version="1.1.0" exclude="Build,Analyzers" />
+        <dependency id="Microsoft.Extensions.Configuration.Json" version="10.0.3" exclude="Build,Analyzers" />
+        <dependency id="Newtonsoft.Json" version="13.0.4" exclude="Build,Analyzers" />
+        <dependency id="Serilog.AspNetCore" version="10.0.0" exclude="Build,Analyzers" />
+        <dependency id="Serilog.Expressions" version="5.0.0" exclude="Build,Analyzers" />
+        <dependency id="Serilog.Settings.Configuration" version="10.0.0" exclude="Build,Analyzers" />
+        <dependency id="System.Drawing.Common" version="10.0.3" exclude="Build,Analyzers" />
+      </group>
+    </dependencies>
+  </metadata>
+  <files>
+    <file src="c:\Users\mplah\OneDrive\Desktop\arc-scheduler-service\Arc.Shared.Logger\bin\Debug\net10.0\Arc.Shared.Logger.dll" target="lib\net10.0\Arc.Shared.Logger.dll" />
+    <file src="c:\Users\mplah\OneDrive\Desktop\arc-scheduler-service\Arc.Shared.Logger\bin\Debug\net10.0\Arc.Shared.Logger.xml" target="lib\net10.0\Arc.Shared.Logger.xml" />
+    <file src="c:\Users\mplah\OneDrive\Desktop\arc-scheduler-service\Arc.Shared.Logger\Licenses\MITLICENSE.txt" target="MITLICENSE.txt" />
+  </files>
+</package>

@@ -1,0 +1,81 @@
+@page "/systems"
+@rendermode InteractiveServer
+@using Arc.Shared.Scheduler.Services
+@using Arc.Shared.Scheduler.DTOs.Responses
+@inject ISchedulerStatsService StatsService
+@inject NavigationManager Navigation
+
+<div class="page-header">
+    <h1>Systems</h1>
+    <p>Overview of all registered systems and their schedule counts</p>
+</div>
+
+@if (_error is not null)
+{
+    <div class="error-banner">@_error</div>
+}
+
+@if (_systems is null)
+{
+    <div class="loading">
+        <div class="loading-spinner"></div>
+        <div>Loading systems...</div>
+    </div>
+}
+else if (_systems.Count == 0)
+{
+    <div class="card" style="text-align: center; padding: 48px;">
+        <p style="color: #64748b;">No systems found. Schedules will appear here once created.</p>
+    </div>
+}
+else
+{
+    <div class="system-grid">
+        @foreach (var sys in _systems)
+        {
+            <div class="system-card" @onclick="() => NavigateToSchedules(sys.System)">
+                <h3>@sys.System</h3>
+                <div class="system-stats">
+                    <div class="system-stat">
+                        <div class="stat-number text-dark">@sys.Total</div>
+                        <div class="stat-label">Total</div>
+                    </div>
+                    <div class="system-stat">
+                        <div class="stat-number text-primary">@sys.Active</div>
+                        <div class="stat-label">Active</div>
+                    </div>
+                    <div class="system-stat">
+                        <div class="stat-number text-success">@sys.Completed</div>
+                        <div class="stat-label">Completed</div>
+                    </div>
+                    <div class="system-stat">
+                        <div class="stat-number text-danger">@sys.Failed</div>
+                        <div class="stat-label">Failed</div>
+                    </div>
+                </div>
+            </div>
+        }
+    </div>
+}
+
+@code {
+    private List<SystemStatsResponse>? _systems;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _systems = await StatsService.GetSystemStatsAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load systems: {ex.Message}";
+        }
+    }
+
+    private void NavigateToSchedules(string system)
+    {
+        Navigation.NavigateTo($"/schedules?system={Uri.EscapeDataString(system)}");
+    }
+}

@@ -1,0 +1,817 @@
+    <!-- ==================== SECTION 9: PG AS EVERYTHING ==================== -->
+    <section id="pg-everything">
+        <h2>9. PostgreSQL as Everything</h2>
+
+        <div class="card highlight-blue">
+            <h4>The Big Idea: One Database to Rule Them All</h4>
+            <p>Most systems use a whole buffet of specialized tools: Redis for caching, SQS or RabbitMQ for queues, a separate cron server for scheduled jobs, and a database for storage. Each one has its own connection string, its own monitoring, its own backup strategy, and its own way of breaking at 3 AM.</p>
+            <p>The Arc Scheduler Service takes a different approach: <strong>PostgreSQL does everything</strong>. Storage, queuing, real-time notifications, and scheduled jobs &mdash; all handled by a single PostgreSQL database.</p>
+        </div>
+
+        <h3>The Swiss Army Knife Analogy</h3>
+        <div class="card highlight-green">
+            <p>Imagine you are going camping. You could bring a separate knife, scissors, bottle opener, and screwdriver. That is four tools to pack, maintain, and keep track of. <strong>Or</strong> you could bring a Swiss Army knife that does all four jobs reasonably well.</p>
+            <p>PostgreSQL is our Swiss Army knife. It is not the absolute best at any single job (Redis is faster for caching, SQS is more scalable for queuing), but it is <strong>good enough</strong> at all of them &mdash; and the simplicity of managing just one tool is a massive win.</p>
+        </div>
+
+        <h3>What Each Specialist Tool Would Do vs. What PostgreSQL Does Instead</h3>
+        <table>
+            <tr>
+                <th>Job</th>
+                <th>Specialist Tool</th>
+                <th>What PostgreSQL Does Instead</th>
+            </tr>
+            <tr>
+                <td><strong>Data Storage</strong><br>(saving schedules, subscriptions, delivery history)</td>
+                <td>PostgreSQL, MySQL, DynamoDB</td>
+                <td>Regular tables with <code>INSERT</code>, <code>UPDATE</code>, <code>SELECT</code> &mdash; this is what databases are born to do</td>
+            </tr>
+            <tr>
+                <td><strong>Job Queue</strong><br>(making sure only one worker grabs each schedule)</td>
+                <td>Redis, SQS, RabbitMQ</td>
+                <td><code>FOR UPDATE SKIP LOCKED</code> &mdash; a special SQL clause that turns a database table into a distributed queue (Section 10)</td>
+            </tr>
+            <tr>
+                <td><strong>Real-Time Notifications</strong><br>(telling the app "a schedule is ready NOW")</td>
+                <td>Redis Pub/Sub, SNS, WebSockets</td>
+                <td><code>pg_notify</code> / <code>LISTEN</code> &mdash; PostgreSQL's built-in publish-subscribe system (Section 11)</td>
+            </tr>
+            <tr>
+                <td><strong>Scheduled Tasks (Cron)</strong><br>(run this function every 1 minute)</td>
+                <td>Linux cron, AWS CloudWatch Events, Hangfire</td>
+                <td><code>pg_cron</code> &mdash; a PostgreSQL extension that runs SQL on a schedule, inside the database itself (Section 12)</td>
+            </tr>
+        </table>
+
+        <h3>Pros and Cons</h3>
+        <div class="card-grid">
+            <div class="card highlight-green">
+                <h4>Pros (Why This Is Great)</h4>
+                <ul>
+                    <li><strong>One thing to monitor.</strong> Instead of watching four dashboards, you watch one. Is PostgreSQL healthy? Then everything is healthy.</li>
+                    <li><strong>One backup strategy.</strong> Back up PostgreSQL and you have backed up your storage, queue state, notification config, and cron jobs.</li>
+                    <li><strong>One connection string.</strong> Your app connects to one place. No Redis URL, no SQS ARN, no separate cron config.</li>
+                    <li><strong>Simpler deployments.</strong> Fewer moving parts means fewer things that can go wrong during a deploy.</li>
+                    <li><strong>Transactional safety.</strong> Because everything lives in the same database, you can wrap queue operations and data updates in a single transaction. Try doing that across Redis + SQS + PostgreSQL!</li>
+                </ul>
+            </div>
+            <div class="card highlight-orange">
+                <h4>Cons (The Trade-Off)</h4>
+                <ul>
+                    <li><strong>Single point of failure.</strong> If PostgreSQL goes down, <em>everything</em> stops &mdash; your queue, your notifications, your cron jobs, and your data storage all go down at once.</li>
+                    <li><strong>Mitigation:</strong> We use <strong>AWS RDS Multi-AZ</strong> (Multi-Availability Zone). This means AWS automatically keeps a standby copy of our database in a different data center. If the primary fails, AWS switches to the standby in under 60 seconds. You do not even need to change your connection string.</li>
+                    <li><strong>Scale ceiling.</strong> At very high volumes (millions of queue operations per second), specialized tools like SQS would outperform PostgreSQL. But for our workload (thousands of schedules), PostgreSQL handles it easily.</li>
+                </ul>
+            </div>
+        </div>
+
+        <div class="alert alert-info">
+            <strong>Bottom line:</strong> We trade a small amount of peak performance for a massive reduction in operational complexity. For a scheduling service that handles thousands (not millions) of events, this is the right trade-off.
+        </div>
+    </section>
+
+    <!-- ==================== SECTION 10: SKIP LOCKED ==================== -->
+    <section id="skip-locked-explained">
+        <h2>10. SKIP LOCKED &mdash; The Queue Pattern</h2>
+
+        <h3>The Problem: Double-Processing</h3>
+        <div class="card highlight-red">
+            <h4>What goes wrong without SKIP LOCKED?</h4>
+            <p>Imagine you have 3 app instances (copies of the scheduler running on different servers) and 6 schedules that are ready to fire. All 3 instances ask the database: <em>"Give me schedules that are ready."</em></p>
+            <p>Without any protection, all 3 instances would get the <strong>same 6 schedules</strong>. Each instance would try to process all 6. That means every schedule fires 3 times instead of once. Customers get triple notifications. Chaos.</p>
+        </div>
+
+        <h3>The Solution: Two SQL Superpowers</h3>
+
+        <div class="card-grid">
+            <div class="card highlight-blue">
+                <h4>Superpower 1: FOR UPDATE</h4>
+                <p><code>FOR UPDATE</code> is a clause you add to a <code>SELECT</code> query. It tells PostgreSQL: <em>"I am about to change these rows. Lock them so nobody else can touch them until I am done."</em></p>
+                <p>The problem with <code>FOR UPDATE</code> alone: if Instance A locks rows 1-3, Instance B does not skip them &mdash; it <strong>waits</strong>. It sits there doing nothing until Instance A finishes. That is slow and wasteful.</p>
+            </div>
+            <div class="card highlight-green">
+                <h4>Superpower 2: SKIP LOCKED</h4>
+                <p><code>SKIP LOCKED</code> is added after <code>FOR UPDATE</code>. It changes the behavior: instead of waiting for locked rows, <strong>skip over them</strong> and grab the next available rows.</p>
+                <p>This is the magic ingredient. Now Instance B does not wait for Instance A &mdash; it just grabs different rows. Zero waiting, zero conflicts.</p>
+            </div>
+        </div>
+
+        <h3>The Ticket Counter Analogy</h3>
+        <div class="card highlight-purple">
+            <p>Think of a government office with <strong>3 service windows</strong> and <strong>6 people waiting</strong>.</p>
+            <ul>
+                <li><strong>Without SKIP LOCKED</strong> (just FOR UPDATE): All 6 people line up behind Window 1. Windows 2 and 3 sit empty. Everyone waits for the one clerk. Terrible.</li>
+                <li><strong>With SKIP LOCKED</strong>: Person 1 goes to Window 1, Person 2 goes to Window 2, Person 3 goes to Window 3. When Window 1 finishes, Person 4 goes there. Each person is served <strong>exactly once</strong>, and no window sits idle.</li>
+            </ul>
+            <p>The 3 windows are our 3 app instances. The 6 people are our 6 schedules. <code>SKIP LOCKED</code> ensures each schedule goes to exactly one instance.</p>
+        </div>
+
+        <h3>The SQL, Step by Step</h3>
+        <p>Here is the actual <code>claim_due_schedules()</code> function, broken down line by line:</p>
+
+        <div class="code-label">SQL - claim_due_schedules() with comments</div>
+<pre>
+CREATE OR REPLACE FUNCTION claim_due_schedules(p_batch_size INTEGER DEFAULT 50)
+-- ^ Creates a function. p_batch_size = how many schedules to grab at once (default: 50)
+
+RETURNS TABLE(schedule_id UUID) AS $$
+-- ^ This function returns a list of schedule IDs
+
+BEGIN
+    RETURN QUERY
+
+    WITH due AS (
+        -- Step 1: FIND schedules that are ready to fire
+        SELECT s.id FROM schedules s
+
+        WHERE s.status IN (1, 7)
+        -- ^ Status 1 = Active, Status 7 = Ready
+        --   We only want schedules that are waiting to fire
+
+          AND s.next_trigger_at IS NOT NULL
+        -- ^ The schedule must have a trigger time set
+
+          AND s.next_trigger_at &lt;= NOW()
+        -- ^ The trigger time must be in the past or right now
+        --   (i.e., it is DUE to fire)
+
+        ORDER BY s.next_trigger_at
+        -- ^ Oldest first (fire the most overdue schedules first)
+
+        LIMIT p_batch_size
+        -- ^ Only grab up to 50 at a time (prevents one instance
+        --   from hogging all the work)
+
+        FOR UPDATE SKIP LOCKED
+        -- ^ THE MAGIC LINE:
+        --   FOR UPDATE = lock these rows so no one else can grab them
+        --   SKIP LOCKED = if another instance already locked a row,
+        --                 do not wait, just skip it and grab the next one
+    )
+
+    -- Step 2: UPDATE the found schedules to "Executing" status
+    UPDATE schedules
+    SET status = 2,              -- 2 = Executing
+        version = version + 1,   -- bump the version (for optimistic concurrency)
+        updated_at = NOW()       -- record when we claimed it
+    FROM due
+    WHERE schedules.id = due.id
+    RETURNING schedules.id;
+    -- ^ Return the IDs so the app knows which schedules to process
+
+END;
+$$ LANGUAGE plpgsql;
+</pre>
+
+        <h3>Visual: How 3 Workers Divide 6 Rows</h3>
+        <div class="diagram-container">
+            <div class="diagram-title">SKIP LOCKED in Action &mdash; Each Worker Gets Unique Rows</div>
+            <svg viewBox="0 0 800 420" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:0 auto;">
+                <!-- Background -->
+                <rect width="800" height="420" fill="#f8fafc" rx="12"/>
+
+                <!-- Database table header -->
+                <text x="400" y="30" text-anchor="middle" font-size="14" font-weight="700" fill="#1e293b">schedules table (6 rows ready to fire)</text>
+
+                <!-- Schedule rows -->
+                <rect x="250" y="45" width="300" height="32" rx="6" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+                <text x="400" y="66" text-anchor="middle" font-size="12" font-weight="600" fill="#1d4ed8">schedule-001 (due: 10:00)</text>
+
+                <rect x="250" y="82" width="300" height="32" rx="6" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+                <text x="400" y="103" text-anchor="middle" font-size="12" font-weight="600" fill="#1d4ed8">schedule-002 (due: 10:01)</text>
+
+                <rect x="250" y="119" width="300" height="32" rx="6" fill="#dcfce7" stroke="#059669" stroke-width="1.5"/>
+                <text x="400" y="140" text-anchor="middle" font-size="12" font-weight="600" fill="#166534">schedule-003 (due: 10:02)</text>
+
+                <rect x="250" y="156" width="300" height="32" rx="6" fill="#dcfce7" stroke="#059669" stroke-width="1.5"/>
+                <text x="400" y="177" text-anchor="middle" font-size="12" font-weight="600" fill="#166534">schedule-004 (due: 10:03)</text>
+
+                <rect x="250" y="193" width="300" height="32" rx="6" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+                <text x="400" y="214" text-anchor="middle" font-size="12" font-weight="600" fill="#5b21b6">schedule-005 (due: 10:04)</text>
+
+                <rect x="250" y="230" width="300" height="32" rx="6" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+                <text x="400" y="251" text-anchor="middle" font-size="12" font-weight="600" fill="#5b21b6">schedule-006 (due: 10:05)</text>
+
+                <!-- Arrows and Workers -->
+                <!-- Worker A -->
+                <rect x="30" y="55" width="160" height="50" rx="8" fill="#2563eb" stroke="#1d4ed8" stroke-width="2"/>
+                <text x="110" y="75" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">Worker A</text>
+                <text x="110" y="93" text-anchor="middle" font-size="10" fill="#bfdbfe">LIMIT 2</text>
+                <line x1="190" y1="80" x2="248" y2="66" stroke="#2563eb" stroke-width="2" marker-end="url(#arrowBlue)"/>
+                <line x1="190" y1="80" x2="248" y2="103" stroke="#2563eb" stroke-width="2" marker-end="url(#arrowBlue)"/>
+
+                <!-- Worker B -->
+                <rect x="30" y="145" width="160" height="50" rx="8" fill="#059669" stroke="#047857" stroke-width="2"/>
+                <text x="110" y="165" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">Worker B</text>
+                <text x="110" y="183" text-anchor="middle" font-size="10" fill="#bbf7d0">SKIP LOCKED, LIMIT 2</text>
+                <line x1="190" y1="170" x2="248" y2="140" stroke="#059669" stroke-width="2" marker-end="url(#arrowGreen)"/>
+                <line x1="190" y1="170" x2="248" y2="177" stroke="#059669" stroke-width="2" marker-end="url(#arrowGreen)"/>
+
+                <!-- Worker C -->
+                <rect x="30" y="235" width="160" height="50" rx="8" fill="#7c3aed" stroke="#6d28d9" stroke-width="2"/>
+                <text x="110" y="255" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">Worker C</text>
+                <text x="110" y="273" text-anchor="middle" font-size="10" fill="#ddd6fe">SKIP LOCKED, LIMIT 2</text>
+                <line x1="190" y1="260" x2="248" y2="214" stroke="#7c3aed" stroke-width="2" marker-end="url(#arrowPurple)"/>
+                <line x1="190" y1="260" x2="248" y2="251" stroke="#7c3aed" stroke-width="2" marker-end="url(#arrowPurple)"/>
+
+                <!-- Lock indicators on right side -->
+                <text x="570" y="66" font-size="11" fill="#1d4ed8" font-weight="600">LOCKED by A</text>
+                <text x="570" y="103" font-size="11" fill="#1d4ed8" font-weight="600">LOCKED by A</text>
+                <text x="570" y="140" font-size="11" fill="#166534" font-weight="600">LOCKED by B</text>
+                <text x="570" y="177" font-size="11" fill="#166534" font-weight="600">LOCKED by B</text>
+                <text x="570" y="214" font-size="11" fill="#5b21b6" font-weight="600">LOCKED by C</text>
+                <text x="570" y="251" font-size="11" fill="#5b21b6" font-weight="600">LOCKED by C</text>
+
+                <!-- Result box -->
+                <rect x="100" y="320" width="600" height="80" rx="10" fill="#f0fdf4" stroke="#059669" stroke-width="2"/>
+                <text x="400" y="348" text-anchor="middle" font-size="14" font-weight="700" fill="#166534">Result: ZERO double-processing</text>
+                <text x="400" y="370" text-anchor="middle" font-size="12" fill="#166534">Each schedule is grabbed by exactly one worker.</text>
+                <text x="400" y="388" text-anchor="middle" font-size="12" fill="#166534">Workers B and C automatically skip rows already locked by earlier workers.</text>
+
+                <!-- Arrow markers -->
+                <defs>
+                    <marker id="arrowBlue" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+                        <path d="M0,0 L8,3 L0,6" fill="#2563eb"/>
+                    </marker>
+                    <marker id="arrowGreen" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+                        <path d="M0,0 L8,3 L0,6" fill="#059669"/>
+                    </marker>
+                    <marker id="arrowPurple" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+                        <path d="M0,0 L8,3 L0,6" fill="#7c3aed"/>
+                    </marker>
+                </defs>
+            </svg>
+        </div>
+
+        <div class="alert alert-success">
+            <strong>Why does this guarantee zero double-processing?</strong> Because <code>FOR UPDATE</code> locks the rows at the database level. No matter how many app instances run the same query at the same time, PostgreSQL ensures each row is only given to one instance. The <code>SKIP LOCKED</code> part just makes it fast &mdash; instead of instance B sitting idle waiting for instance A's lock to release, it immediately grabs different work.
+        </div>
+    </section>
+
+    <!-- ==================== SECTION 11: PG_NOTIFY / LISTEN ==================== -->
+    <section id="pg-notify-explained">
+        <h2>11. pg_notify / LISTEN &mdash; Real-Time Push</h2>
+
+        <h3>The Problem: Polling Is Wasteful</h3>
+        <div class="card highlight-red">
+            <h4>How does the app know when a schedule is ready?</h4>
+            <p>The simplest approach: ask the database every second, <em>"Are there any ready schedules? How about now? How about now?"</em> This is called <strong>polling</strong> (repeatedly checking for new data).</p>
+            <p>Polling works, but it is wasteful. If schedules only fire a few times per hour, then 3,599 out of every 3,600 checks return nothing. You are burning CPU cycles and database connections just to ask <em>"anything new?"</em> over and over.</p>
+        </div>
+
+        <h3>The Solution: PostgreSQL Pushes Notifications to the App</h3>
+        <div class="card highlight-green">
+            <h4>The Doorbell Analogy</h4>
+            <p>Imagine waiting for a package delivery. You could walk to the front door every 60 seconds, open it, and check if a package is on the doorstep. After a full day of doing this, you have walked to the door 1,440 times and found a package maybe twice.</p>
+            <p><strong>Or</strong>, the delivery person could <strong>ring your doorbell</strong>. You sit comfortably on your couch and only get up when you hear the ring. Zero wasted trips.</p>
+            <p>PostgreSQL's <code>NOTIFY</code>/<code>LISTEN</code> system is the doorbell. The database rings the app when something interesting happens.</p>
+        </div>
+
+        <h3>How It Works: Two Players</h3>
+        <div class="card-grid">
+            <div class="card highlight-blue">
+                <h4>NOTIFY (The Publisher / The Doorbell)</h4>
+                <p><code>NOTIFY</code> is a PostgreSQL command that sends a message on a named <strong>channel</strong> (like a radio station name). Anyone listening on that channel will receive the message.</p>
+                <p>In our system, the <code>promote_to_ready()</code> function (run by pg_cron every minute) sends a notification when schedules become ready.</p>
+            </div>
+            <div class="card highlight-purple">
+                <h4>LISTEN (The Subscriber / Your Ear at the Door)</h4>
+                <p><code>LISTEN</code> is the opposite: it tells PostgreSQL <em>"I want to receive messages on this channel."</em> The app opens a connection and says <code>LISTEN schedule_ready</code>, then waits quietly. When a <code>NOTIFY</code> fires on that channel, the app wakes up immediately.</p>
+            </div>
+        </div>
+
+        <h3>Simple SQL Examples</h3>
+        <div class="code-label">SQL - Sending a notification (this happens inside promote_to_ready)</div>
+<pre>
+-- When schedules are promoted to Ready status, the database sends this:
+PERFORM pg_notify('schedule_ready', '550e8400-e29b-41d4-a716-446655440000');
+--                 ^                  ^
+--                 channel name       payload (the schedule ID as text)
+
+-- You can also notify multiple IDs at once:
+PERFORM pg_notify('schedule_ready', '550e8400-...,660f9500-...,770a0600-...');
+--                                    ^ comma-separated list of IDs
+</pre>
+
+        <div class="code-label">SQL - Listening for notifications (what the app does)</div>
+<pre>
+-- The app runs this once when it starts up:
+LISTEN schedule_ready;
+
+-- From this moment on, any time someone runs:
+--   NOTIFY schedule_ready, 'some-payload'
+-- ... this connection will receive the message instantly.
+</pre>
+
+        <h3>The C# Code: How the App Listens</h3>
+        <p>Here is how the <code>ReadyStateService</code> (a background service that runs inside the app) listens for notifications. Let us walk through it line by line:</p>
+
+        <div class="code-label">C# - ReadyStateService LISTEN loop</div>
+<pre>
+// Step 1: Open a dedicated database connection
+// (This connection stays open for as long as the app is running)
+await using var conn = new NpgsqlConnection(connString);
+await conn.OpenAsync(ct);
+
+// Step 2: Tell PostgreSQL "I want to listen on the schedule_ready channel"
+await using var cmd = new NpgsqlCommand("LISTEN schedule_ready", conn);
+await cmd.ExecuteNonQueryAsync(ct);
+
+// Step 3: Set up a callback - this code runs every time a notification arrives
+conn.Notification += (_, args) =&gt; {
+    // args.Payload contains the schedule IDs, like "id1,id2,id3"
+    var ids = args.Payload.Split(',');
+    foreach (var id in ids)
+        EnqueueToInMemoryQueue(Guid.Parse(id));
+    // ^ Put each ID into an in-memory queue for processing
+};
+
+// Step 4: Wait forever (but efficiently - uses zero CPU while waiting)
+while (!ct.IsCancellationRequested)
+    await conn.WaitAsync(ct);  // Blocks here until a notification arrives
+    // When a notification arrives, the callback above fires,
+    // then we go back to waiting.
+</pre>
+
+        <h3>The Fallback: Why We Still Poll</h3>
+        <div class="alert alert-warning">
+            <strong>Notifications can be lost!</strong> If the database connection drops for even a moment (network blip, RDS failover), any notifications sent during that gap are gone forever. PostgreSQL does not queue them up and replay them &mdash; it is a fire-and-forget system.
+        </div>
+
+        <div class="card highlight-orange">
+            <h4>Safety Net: Poll Every 30 Seconds</h4>
+            <p>Because notifications can be lost, the <strong>FallbackPollingService</strong> runs alongside the LISTEN-based service. Every 30 seconds, it asks the database: <em>"Are there any schedules that are overdue?"</em></p>
+            <p>This means:</p>
+            <ul>
+                <li><strong>Best case:</strong> The notification arrives instantly via LISTEN, and the schedule fires within 1 second. The fallback poll finds nothing because the schedule was already processed.</li>
+                <li><strong>Worst case:</strong> The notification was lost (connection dropped). The fallback poll picks up the overdue schedule within 30 seconds. A slight delay, but the schedule still fires.</li>
+            </ul>
+            <p>This two-layer approach (real-time LISTEN + periodic polling backup) is called <strong>belt and suspenders</strong>. Either system alone would work, but together they make the scheduler extremely reliable.</p>
+        </div>
+    </section>
+
+    <!-- ==================== SECTION 12: PG_CRON ==================== -->
+    <section id="pg-cron-explained">
+        <h2>12. pg_cron &mdash; Database-Level Cron</h2>
+
+        <h3>First, What Is Cron?</h3>
+        <div class="card highlight-blue">
+            <h4>Cron = Scheduled Tasks for Computers</h4>
+            <p>If you have ever set an alarm on your phone to go off every morning at 7:00 AM, you understand cron. It is the same idea, but for code: <em>"Run this task every 1 minute"</em> or <em>"Run this cleanup every night at midnight."</em></p>
+            <p>The name "cron" comes from the Greek word <em>chronos</em> (time). On Linux servers, <code>cron</code> is a built-in tool that runs scheduled tasks. You tell it what to run and when, and it handles the rest.</p>
+        </div>
+
+        <h3>pg_cron = Cron That Lives Inside PostgreSQL</h3>
+        <div class="card highlight-green">
+            <h4>Why not just run cron in the app?</h4>
+            <p><code>pg_cron</code> is a PostgreSQL extension (a plug-in) that lets you schedule SQL functions to run on a timer &mdash; and it runs <strong>inside the database itself</strong>, not inside your application.</p>
+            <p>This matters because:</p>
+            <ul>
+                <li><strong>App restarts do not affect it.</strong> If your app crashes, restarts, or redeploys, pg_cron keeps ticking. It lives in the database, which is on a completely separate server.</li>
+                <li><strong>No duplicate execution.</strong> If you run 3 copies of your app (for high availability), and each one has its own cron, you get 3 copies of every scheduled task. With pg_cron, there is only one database, so the task runs exactly once.</li>
+                <li><strong>Direct database access.</strong> Since pg_cron runs inside PostgreSQL, it can update tables directly without going through the network. This is faster and more reliable.</li>
+            </ul>
+        </div>
+
+        <h3>pg_cron Job Setup</h3>
+        <p>Here is how we tell pg_cron to run our functions on a schedule:</p>
+        <div class="code-label">SQL - Registering pg_cron jobs</div>
+<pre>
+-- Run promote_to_ready() every 1 minute
+SELECT cron.schedule('promote-ready', '* * * * *', 'SELECT promote_to_ready()');
+--                    ^ job name       ^ every min   ^ the SQL to run
+
+-- Run recover_stuck_schedules() every 5 minutes
+SELECT cron.schedule('recover-stuck', '*/5 * * * *', 'SELECT recover_stuck_schedules()');
+--                    ^ job name       ^ every 5 min  ^ the SQL to run
+</pre>
+
+        <h3>What Does <code>promote_to_ready()</code> Do?</h3>
+        <p>This function runs every 1 minute. Its job: find schedules that are about to fire and move them to "Ready" status, then notify the app. Let us walk through it line by line:</p>
+
+        <div class="code-label">SQL - promote_to_ready() with beginner-friendly comments</div>
+<pre>
+CREATE OR REPLACE FUNCTION promote_to_ready()
+RETURNS INTEGER AS $$
+-- ^ This function returns a number: how many schedules were promoted
+
+DECLARE
+    affected INTEGER;      -- How many schedules we promoted
+    affected_ids TEXT;      -- Their IDs as a comma-separated string
+BEGIN
+
+    WITH promoted AS (
+        -- Step 1: Find Active schedules that are due to fire soon
+        --         and update their status to Ready (7)
+        UPDATE schedules
+        SET status = 7,                  -- 7 = Ready (about to fire!)
+            version = version + 1,       -- Bump the version number
+            updated_at = NOW()           -- Record when we changed it
+        WHERE status = 1                 -- 1 = Active (not yet ready)
+          AND next_trigger_at IS NOT NULL -- Must have a trigger time
+          AND next_trigger_at &lt;= NOW() + INTERVAL '5 minutes'
+          -- ^ The schedule is due within the next 5 minutes
+          --   We promote early so the app has time to prepare
+        RETURNING id
+        -- ^ Give us back the IDs of the rows we just updated
+    )
+
+    -- Step 2: Count how many we promoted and collect their IDs
+    SELECT COUNT(*), string_agg(id::text, ',')
+    INTO affected, affected_ids
+    FROM promoted;
+
+    -- Step 3: If we promoted any schedules, ring the doorbell!
+    IF affected > 0 THEN
+        PERFORM pg_notify('schedule_ready', affected_ids);
+        -- ^ Send the IDs to anyone LISTENing on the
+        --   "schedule_ready" channel (our ReadyStateService)
+    END IF;
+
+    RETURN affected;
+    -- ^ Return the count (pg_cron logs this for monitoring)
+END;
+$$ LANGUAGE plpgsql;
+</pre>
+
+        <h3>What Does <code>recover_stuck_schedules()</code> Do?</h3>
+        <p>This function runs every 5 minutes. Its job: find schedules that are stuck in "Executing" status (meaning the app crashed or timed out while processing them) and reset them so they can be retried.</p>
+
+        <div class="code-label">SQL - recover_stuck_schedules() with beginner-friendly comments</div>
+<pre>
+CREATE OR REPLACE FUNCTION recover_stuck_schedules()
+RETURNS INTEGER AS $$
+-- ^ Returns how many stuck schedules were recovered
+
+DECLARE affected INTEGER;
+
+BEGIN
+    -- Find schedules that have been "Executing" for more than 5 minutes.
+    -- Normally, processing takes a few seconds. If it has been stuck
+    -- for 5 minutes, something went wrong (app crashed, network issue, etc.)
+    UPDATE schedules
+    SET status = 1,               -- 1 = Active (reset back to Active)
+        version = version + 1,    -- Bump version to avoid conflicts
+        updated_at = NOW()        -- Record when we reset it
+    WHERE status = 2              -- 2 = Executing (currently being processed)
+      AND updated_at &lt; NOW() - INTERVAL '5 minutes';
+      -- ^ But ONLY if it has been in Executing status for over 5 minutes.
+      --   If it has only been executing for 30 seconds, leave it alone -
+      --   the app is probably still working on it.
+
+    GET DIAGNOSTICS affected = ROW_COUNT;
+    -- ^ PostgreSQL's way of asking "how many rows did that UPDATE touch?"
+
+    RETURN affected;
+END;
+$$ LANGUAGE plpgsql;
+</pre>
+
+        <div class="alert alert-info">
+            <strong>Think of it as a safety net:</strong> <code>promote_to_ready()</code> is the proactive worker that moves schedules forward on time. <code>recover_stuck_schedules()</code> is the cleanup crew that rescues schedules when something goes wrong. Together, they ensure no schedule is ever forgotten.
+        </div>
+    </section>
+
+    <!-- ==================== SECTION 13: OPTIMISTIC CONCURRENCY ==================== -->
+    <section id="optimistic-concurrency">
+        <h2>13. Optimistic Concurrency &mdash; Preventing Race Conditions</h2>
+
+        <h3>The Problem: Two Instances, One Schedule</h3>
+        <div class="card highlight-red">
+            <h4>What is a race condition?</h4>
+            <p>A <strong>race condition</strong> happens when two processes try to change the same data at the same time, and the result depends on who finishes first. It is called a "race" because the two processes are racing each other, and the loser's work gets overwritten.</p>
+            <p>In our system: What if Instance A and Instance B both read the same schedule, both decide to update it, and both try to save their changes? Without protection, the second save would silently overwrite the first one's changes.</p>
+        </div>
+
+        <h3>The Solution: The <code>version</code> Column</h3>
+        <div class="card highlight-blue">
+            <h4>How it works</h4>
+            <p>Every schedule has a <code>version</code> column that starts at 1. Every time someone updates the schedule, the version number goes up by 1. When saving changes, the app includes the version in the <code>WHERE</code> clause:</p>
+            <p><code>UPDATE schedules SET ... WHERE id = @id AND version = @expectedVersion</code></p>
+            <p>If someone else already changed the schedule (bumping the version), this <code>WHERE</code> clause matches zero rows, and the update fails. The app detects this and handles it gracefully.</p>
+        </div>
+
+        <h3>Step-by-Step Example</h3>
+        <div class="diagram-container">
+            <div class="diagram-title">Two Instances Race to Update the Same Schedule</div>
+            <svg viewBox="0 0 800 400" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:800px;display:block;margin:0 auto;">
+                <rect width="800" height="400" fill="#f8fafc" rx="12"/>
+
+                <!-- Timeline -->
+                <line x1="400" y1="30" x2="400" y2="380" stroke="#e2e8f0" stroke-width="2" stroke-dasharray="6,4"/>
+                <text x="400" y="22" text-anchor="middle" font-size="12" fill="#64748b" font-weight="600">DATABASE (version column)</text>
+
+                <!-- Instance A (left side) -->
+                <text x="150" y="22" text-anchor="middle" font-size="12" fill="#2563eb" font-weight="700">INSTANCE A</text>
+
+                <!-- Instance B (right side) -->
+                <text x="650" y="22" text-anchor="middle" font-size="12" fill="#dc2626" font-weight="700">INSTANCE B</text>
+
+                <!-- Step 1: Both read -->
+                <rect x="30" y="45" width="250" height="35" rx="6" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+                <text x="155" y="67" text-anchor="middle" font-size="11" fill="#1d4ed8">Step 1: Reads schedule (version=1)</text>
+
+                <rect x="520" y="45" width="250" height="35" rx="6" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+                <text x="645" y="67" text-anchor="middle" font-size="11" fill="#dc2626">Step 1: Reads schedule (version=1)</text>
+
+                <!-- Database shows version=1 -->
+                <rect x="340" y="50" width="120" height="25" rx="5" fill="#f1f5f9" stroke="#94a3b8"/>
+                <text x="400" y="67" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">version = 1</text>
+
+                <!-- Arrows from DB to both -->
+                <line x1="340" y1="62" x2="280" y2="62" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrowGray)"/>
+                <line x1="460" y1="62" x2="520" y2="62" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrowGray)"/>
+
+                <!-- Step 2: A processes locally -->
+                <rect x="30" y="110" width="250" height="35" rx="6" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+                <text x="155" y="132" text-anchor="middle" font-size="11" fill="#1d4ed8">Step 2: Processes the schedule...</text>
+
+                <rect x="520" y="110" width="250" height="35" rx="6" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+                <text x="645" y="132" text-anchor="middle" font-size="11" fill="#dc2626">Step 2: Also processing...</text>
+
+                <!-- Step 3: A saves successfully -->
+                <rect x="30" y="175" width="250" height="45" rx="6" fill="#dcfce7" stroke="#059669" stroke-width="2"/>
+                <text x="155" y="195" text-anchor="middle" font-size="11" font-weight="600" fill="#166534">Step 3: UPDATE ... WHERE version=1</text>
+                <text x="155" y="211" text-anchor="middle" font-size="10" fill="#166534">SUCCESS! 1 row updated</text>
+
+                <!-- Arrow from A to DB -->
+                <line x1="280" y1="197" x2="340" y2="197" stroke="#059669" stroke-width="1.5" marker-end="url(#arrowSucc)"/>
+
+                <!-- Database updates to version=2 -->
+                <rect x="340" y="185" width="120" height="25" rx="5" fill="#dcfce7" stroke="#059669" stroke-width="1.5"/>
+                <text x="400" y="202" text-anchor="middle" font-size="11" font-weight="700" fill="#166534">version = 2</text>
+
+                <!-- Step 4: B tries to save but FAILS -->
+                <rect x="520" y="250" width="250" height="55" rx="6" fill="#fef2f2" stroke="#dc2626" stroke-width="2"/>
+                <text x="645" y="272" text-anchor="middle" font-size="11" font-weight="600" fill="#dc2626">Step 4: UPDATE ... WHERE version=1</text>
+                <text x="645" y="289" text-anchor="middle" font-size="10" fill="#dc2626">FAIL! 0 rows updated (version is now 2)</text>
+                <text x="645" y="302" text-anchor="middle" font-size="10" font-weight="700" fill="#dc2626">DbUpdateConcurrencyException!</text>
+
+                <!-- Arrow from B to DB (rejected) -->
+                <line x1="520" y1="275" x2="460" y2="197" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="4,3"/>
+                <text x="480" y="245" text-anchor="middle" font-size="18" fill="#dc2626">&#x2717;</text>
+
+                <!-- Result -->
+                <rect x="100" y="335" width="600" height="50" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+                <text x="400" y="357" text-anchor="middle" font-size="13" font-weight="700" fill="#1d4ed8">Instance A wins. Instance B detects the conflict and retries or backs off.</text>
+                <text x="400" y="375" text-anchor="middle" font-size="11" fill="#1d4ed8">No silent overwrites. No corrupted data. The version column keeps everyone honest.</text>
+
+                <defs>
+                    <marker id="arrowGray" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+                        <path d="M0,0 L8,3 L0,6" fill="#94a3b8"/>
+                    </marker>
+                    <marker id="arrowSucc" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+                        <path d="M0,0 L8,3 L0,6" fill="#059669"/>
+                    </marker>
+                </defs>
+            </svg>
+        </div>
+
+        <h3>The Google Docs Analogy</h3>
+        <div class="card highlight-purple">
+            <p>Think of editing a Google Doc. You open a document and start editing paragraph 3. Meanwhile, your colleague also opens the same document and starts editing paragraph 3.</p>
+            <ul>
+                <li>Your colleague saves first. Their changes go through.</li>
+                <li>You try to save. But paragraph 3 has changed since you loaded it. Google Docs shows you a <strong>conflict warning</strong> &mdash; it does not silently overwrite your colleague's work.</li>
+            </ul>
+            <p>The <code>version</code> column works the same way. It is a "change counter" that detects when the data has been modified since you last read it.</p>
+        </div>
+
+        <h3>The C# Code That Catches Conflicts</h3>
+        <p>When Entity Framework (our database library) detects that the version changed, it throws a <code>DbUpdateConcurrencyException</code>. Here is how we handle it:</p>
+
+        <div class="code-label">C# - Catching and handling concurrency conflicts</div>
+<pre>
+try
+{
+    // Try to save our changes to the schedule
+    schedule.Status = ScheduleStatus.Executing;
+    schedule.Version++;           // We expect to bump version from 1 to 2
+    schedule.UpdatedAt = DateTimeOffset.UtcNow;
+
+    await uow.SaveAsync();       // This sends the UPDATE to PostgreSQL
+    // The SQL behind the scenes:
+    // UPDATE schedules SET status=2, version=2, updated_at=...
+    //   WHERE id=@id AND version=1
+    //                     ^ THIS is the key part!
+    // If version is no longer 1, zero rows match, and EF Core
+    // throws DbUpdateConcurrencyException
+}
+catch (DbUpdateConcurrencyException)
+{
+    // Someone else updated this schedule before us.
+    // This is not a bug - it is expected in a multi-instance system.
+    _logger.LogWarning($"Concurrency conflict on schedule {schedule.Id}. " +
+        "Another instance already processed it. Skipping.");
+
+    // We simply skip this schedule. The other instance already handled it.
+    // No data was corrupted. No double-processing occurred.
+}
+</pre>
+
+        <h3>Why Is It Called "Optimistic"?</h3>
+        <div class="card highlight-green">
+            <h4>Optimistic vs. Pessimistic</h4>
+            <p>There are two schools of thought for handling conflicts:</p>
+            <table>
+                <tr>
+                    <th>Approach</th>
+                    <th>Philosophy</th>
+                    <th>How It Works</th>
+                    <th>Trade-off</th>
+                </tr>
+                <tr>
+                    <td><strong>Pessimistic</strong></td>
+                    <td>"Conflicts are common. Lock everything upfront."</td>
+                    <td>Lock the row <em>before</em> reading it. Nobody else can even look at it until you are done.</td>
+                    <td>Safe but slow. Everyone waits in line.</td>
+                </tr>
+                <tr>
+                    <td><strong>Optimistic</strong> (what we use)</td>
+                    <td>"Conflicts are rare. Just check at save time."</td>
+                    <td>Read without locking. Do your work. Only when saving, check if someone else changed the data. If they did, handle the conflict.</td>
+                    <td>Fast in the common case. Slight overhead when conflicts do happen.</td>
+                </tr>
+            </table>
+            <p>We use <strong>optimistic</strong> concurrency because conflicts are rare in our system. Most of the time, each instance works on different schedules (thanks to SKIP LOCKED). The version check is just a safety net for the rare case where two instances do touch the same row.</p>
+        </div>
+
+        <div class="alert alert-info">
+            <strong>How it connects to SKIP LOCKED:</strong> SKIP LOCKED (Section 10) is our <em>primary</em> defense against double-processing &mdash; it ensures each worker grabs different rows. Optimistic concurrency (this section) is the <em>backup</em> defense. If SKIP LOCKED somehow fails (e.g., a manual trigger hits the same schedule), the version check catches it. Defense in depth.
+        </div>
+    </section>
+
+    <!-- ==================== SECTION 14: IDEMPOTENCY ==================== -->
+    <section id="idempotency-explained">
+        <h2>14. Idempotency &mdash; Preventing Duplicates</h2>
+
+        <h3>The Problem: Accidental Duplicate Requests</h3>
+        <div class="card highlight-red">
+            <h4>When does this happen?</h4>
+            <p><strong>Idempotency</strong> (pronounced "eye-dem-PO-ten-see") means that doing something twice has the same effect as doing it once. Why do we need this? Because duplicate requests happen all the time:</p>
+            <ul>
+                <li><strong>User double-clicks</strong> the "Create Schedule" button. Two identical requests fly to the server.</li>
+                <li><strong>Network retry.</strong> The client sends a request, the server processes it, but the response gets lost in transit. The client thinks it failed and sends the same request again.</li>
+                <li><strong>Upstream service retries.</strong> The Event Detection Service crashes mid-request, restarts, and re-sends the same schedule creation request.</li>
+            </ul>
+            <p>Without protection, each request creates a new schedule. The customer gets notified 2 or 3 times for the same event. Bad.</p>
+        </div>
+
+        <h3>The Solution: A Unique Fingerprint for Every Schedule</h3>
+        <div class="card highlight-blue">
+            <h4>The Idempotency Key</h4>
+            <p>Every schedule gets a unique fingerprint called an <strong>idempotency key</strong>. It is auto-generated by combining three pieces of information:</p>
+
+            <div class="code-label">Formula</div>
+<pre>
+idempotency_key = {system}:{type}:{correlationId}
+
+Examples:
+  eds:flight_recheck:pnr-ABC123-recheck
+  dds:claim_expiry:claim-789-daily-check
+  billing:invoice_generation:inv-2026-04
+</pre>
+
+            <p>This key is stored in a column with a <strong>UNIQUE constraint</strong> in the database. A UNIQUE constraint is a database rule that says: <em>"No two rows can have the same value in this column."</em> If you try to insert a duplicate, PostgreSQL rejects it with an error.</p>
+        </div>
+
+        <h3>The Postal System Analogy</h3>
+        <div class="card highlight-purple">
+            <p>Imagine a postal service where every letter has a unique tracking number. You drop off a letter with tracking number <code>TRACK-12345</code>. It gets accepted and shipped.</p>
+            <p>The next day, you accidentally bring the same letter again (same tracking number <code>TRACK-12345</code>). The clerk checks the system, sees that <code>TRACK-12345</code> was already processed, and says: <em>"This letter was already sent. Here is the receipt from yesterday."</em> They do not send a second copy.</p>
+            <p>Our idempotency key is the tracking number. The UNIQUE constraint is the clerk checking the system.</p>
+        </div>
+
+        <h3>The Flow: First Request vs. Duplicate Request</h3>
+
+        <div class="card-grid">
+            <div class="card highlight-green">
+                <h4>First Request &rarr; 201 Created</h4>
+                <div class="code-label">Request</div>
+<pre>
+POST /api/schedules
+{
+  "system": "eds",
+  "type": "flight_recheck",
+  "correlation_id": "pnr-ABC123-recheck",
+  "trigger_at": "2026-04-10T14:30:00Z",
+  "payload": { "flight_id": "AC123" }
+}
+</pre>
+                <p>The server generates the idempotency key: <code>eds:flight_recheck:pnr-ABC123-recheck</code></p>
+                <p>The database checks: does this key exist? <strong>No.</strong> Insert succeeds.</p>
+                <div class="code-label">Response (201 Created)</div>
+<pre>
+{
+  "id": "550e8400-e29b-41d4-...",
+  "system": "eds",
+  "type": "flight_recheck",
+  "status": "Active",
+  "idempotency_key": "eds:flight_recheck:pnr-ABC123-recheck"
+}
+</pre>
+            </div>
+
+            <div class="card highlight-orange">
+                <h4>Duplicate Request &rarr; 409 Conflict</h4>
+                <div class="code-label">Same request sent again</div>
+<pre>
+POST /api/schedules
+{
+  "system": "eds",
+  "type": "flight_recheck",
+  "correlation_id": "pnr-ABC123-recheck",
+  "trigger_at": "2026-04-10T14:30:00Z",
+  "payload": { "flight_id": "AC123" }
+}
+</pre>
+                <p>The server generates the same key: <code>eds:flight_recheck:pnr-ABC123-recheck</code></p>
+                <p>The database checks: does this key exist? <strong>Yes!</strong> UNIQUE constraint violation.</p>
+                <div class="code-label">Response (409 Conflict)</div>
+<pre>
+{
+  "error": "Schedule already exists",
+  "existing_id": "550e8400-e29b-41d4-...",
+  "idempotency_key": "eds:flight_recheck:pnr-ABC123-recheck"
+}
+</pre>
+                <p>The duplicate is rejected. The original schedule is unaffected. The client gets back the existing schedule's ID so it can use it if needed.</p>
+            </div>
+        </div>
+
+        <h3>How It Works Under the Hood</h3>
+        <div class="code-label">C# - Idempotency key generation and duplicate detection</div>
+<pre>
+// Step 1: Generate the idempotency key from the request
+var idempotencyKey = $"{request.System}:{request.Type}:{request.CorrelationId}";
+// Example result: "eds:flight_recheck:pnr-ABC123-recheck"
+
+// Step 2: Create the schedule entity
+var schedule = new Schedule
+{
+    Id = Guid.NewGuid(),
+    System = request.System,
+    Type = request.Type,
+    CorrelationId = request.CorrelationId,
+    IdempotencyKey = idempotencyKey,   // &lt;-- stored in the database
+    // ... other fields ...
+};
+
+// Step 3: Try to insert into the database
+try
+{
+    uow.Schedules.Insert(schedule);
+    await uow.SaveAsync();
+    // The INSERT succeeds if the idempotency_key is new.
+    // The UNIQUE index on idempotency_key prevents duplicates.
+    return Created(schedule);   // 201 Created
+}
+catch (DbUpdateException ex) when (ex.InnerException is PostgresException pg
+    &amp;&amp; pg.SqlState == "23505")   // 23505 = unique_violation
+{
+    // A schedule with this idempotency key already exists!
+    // Look up the existing one and return its ID.
+    var existing = await uow.Schedules
+        .GetAll()
+        .FirstOrDefaultAsync(s =&gt; s.IdempotencyKey == idempotencyKey);
+
+    return Conflict(new
+    {
+        error = "Schedule already exists",
+        existing_id = existing?.Id,
+        idempotency_key = idempotencyKey
+    });   // 409 Conflict
+}
+</pre>
+
+        <div class="alert alert-info">
+            <strong>The database does the heavy lifting.</strong> We do not need to check for duplicates before inserting (that would have a race condition &mdash; two requests could check at the same time, both see "no duplicate", and both insert). Instead, we <strong>try to insert</strong> and let the UNIQUE constraint catch duplicates atomically. The database guarantees that even if two identical requests arrive at the exact same microsecond, only one will succeed.
+        </div>
+
+        <div class="card highlight-green">
+            <h4>Why This Key Format?</h4>
+            <table>
+                <tr>
+                    <th>Component</th>
+                    <th>Purpose</th>
+                    <th>Example</th>
+                </tr>
+                <tr>
+                    <td><code>system</code></td>
+                    <td>Ensures different services can use the same correlation ID without colliding</td>
+                    <td><code>eds</code></td>
+                </tr>
+                <tr>
+                    <td><code>type</code></td>
+                    <td>Ensures the same system can have different schedule types with the same correlation ID</td>
+                    <td><code>flight_recheck</code></td>
+                </tr>
+                <tr>
+                    <td><code>correlation_id</code></td>
+                    <td>The caller-provided unique identifier for this specific schedule</td>
+                    <td><code>pnr-ABC123-recheck</code></td>
+                </tr>
+            </table>
+            <p>By combining all three, we get a key that is unique across the entire system. Two different services can both use correlation ID <code>"order-123"</code> without conflicting, because their system names are different: <code>eds:...:order-123</code> vs. <code>dds:...:order-123</code>.</p>
+        </div>
+    </section>

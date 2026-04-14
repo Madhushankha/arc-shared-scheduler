@@ -1,0 +1,181 @@
+@page "/schedules/{Id:guid}"
+@rendermode InteractiveServer
+@using Arc.Shared.Scheduler.Services
+@using Arc.Shared.Scheduler.DTOs.Responses
+@using System.Text.Json
+@inject ISchedulerService SchedulerService
+@inject NavigationManager NavigationManager
+
+<PageTitle>Schedule Detail</PageTitle>
+
+@if (_loading)
+{
+    <p>Loading...</p>
+}
+else if (_schedule is null)
+{
+    <p>Schedule not found.</p>
+    <button class="btn btn-primary btn-sm" @onclick="GoBack">Back to Schedules</button>
+}
+else
+{
+    <div style="display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem;">
+        <h2 style="margin: 0;">Schedule Detail</h2>
+        <span class="badge @GetStatusBadgeClass(_schedule.Status)" style="font-size: 1rem;">@_schedule.Status</span>
+    </div>
+
+    <div style="margin-bottom: 0.5rem;">
+        <strong>System:</strong> @_schedule.System &nbsp;
+        <strong>Type:</strong> @_schedule.Type &nbsp;
+        <strong>CorrelationId:</strong> @_schedule.CorrelationId
+    </div>
+
+    <div class="card" style="padding: 1rem; margin-bottom: 1rem;">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
+            <div>
+                <p><strong>TriggerAt:</strong> @_schedule.TriggerAt.ToString("yyyy-MM-dd HH:mm:ss")</p>
+                <p><strong>ExpiresAt:</strong> @(_schedule.ExpiresAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "-")</p>
+                <p><strong>RecurrenceExpression:</strong> @(_schedule.RecurrenceExpression ?? "-")</p>
+                <p><strong>NextTriggerAt:</strong> @(_schedule.NextTriggerAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "-")</p>
+            </div>
+            <div>
+                <p><strong>RetryCount:</strong> @_schedule.RetryCount</p>
+                <p><strong>MaxRetries:</strong> @_schedule.MaxRetries</p>
+                <p><strong>IdempotencyKey:</strong> @_schedule.IdempotencyKey</p>
+                <p><strong>CreatedAt:</strong> @_schedule.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss")</p>
+                <p><strong>UpdatedAt:</strong> @_schedule.UpdatedAt.ToString("yyyy-MM-dd HH:mm:ss")</p>
+            </div>
+        </div>
+    </div>
+
+    <div class="card" style="padding: 1rem; margin-bottom: 1rem;">
+        <h4>Payload</h4>
+        <pre class="code-block" style="color: #7dd3fc; font-size: 13px; line-height: 1.8;">@FormatPayload(_schedule.Payload)</pre>
+    </div>
+
+    <div style="margin-bottom: 1.5rem; display: flex; gap: 0.5rem;">
+        @if (_schedule.Status is "Active" or "Ready")
+        {
+            <button class="btn btn-danger btn-sm" @onclick="CancelSchedule">Cancel</button>
+            <button class="btn btn-primary btn-sm" @onclick="TriggerSchedule">Manual Trigger</button>
+        }
+        <button class="btn btn-sm" @onclick="GoBack">Back to Schedules</button>
+    </div>
+
+    <h3>Execution History</h3>
+    @if (_executions.Count == 0)
+    {
+        <p>No executions yet.</p>
+    }
+    else
+    {
+        <table>
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>Outcome</th>
+                    <th>TriggerSource</th>
+                    <th>DurationMs</th>
+                    <th>ExecutedAt</th>
+                    <th>CompletedAt</th>
+                    <th>ErrorMessage</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var exec in _executions)
+                {
+                    <tr>
+                        <td>@exec.ExecutionNumber</td>
+                        <td><span class="badge @GetOutcomeBadgeClass(exec.Outcome)">@exec.Outcome</span></td>
+                        <td>@exec.TriggerSource</td>
+                        <td>@(exec.DurationMs?.ToString() ?? "-") ms</td>
+                        <td>@exec.ExecutedAt.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                        <td>@(exec.CompletedAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "-")</td>
+                        <td>@(exec.ErrorMessage ?? "-")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+
+    private ScheduleResponse? _schedule;
+    private List<ScheduleExecutionResponse> _executions = [];
+    private bool _loading = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadData();
+    }
+
+    private async Task LoadData()
+    {
+        _loading = true;
+        try
+        {
+            _schedule = await SchedulerService.GetByIdAsync(Id);
+            if (_schedule is not null)
+            {
+                _executions = await SchedulerService.GetHistoryAsync(Id);
+            }
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task CancelSchedule()
+    {
+        await SchedulerService.CancelAsync(Id);
+        await LoadData();
+    }
+
+    private async Task TriggerSchedule()
+    {
+        await SchedulerService.ManualTriggerAsync(Id, "UI");
+        await LoadData();
+    }
+
+    private void GoBack()
+    {
+        NavigationManager.NavigateTo("/schedules");
+    }
+
+    private static string FormatPayload(string? payload)
+    {
+        if (string.IsNullOrEmpty(payload)) return "{}";
+        try
+        {
+            using var doc = JsonDocument.Parse(payload);
+            return JsonSerializer.Serialize(doc, new JsonSerializerOptions { WriteIndented = true });
+        }
+        catch
+        {
+            return payload;
+        }
+    }
+
+    private static string GetStatusBadgeClass(string status) => status switch
+    {
+        "Active" => "badge-green",
+        "Ready" => "badge-blue",
+        "Executing" => "badge-indigo",
+        "Completed" => "badge-gray",
+        "Cancelled" => "badge-orange",
+        "Expired" => "badge-purple",
+        "Failed" => "badge-red",
+        _ => "badge-gray"
+    };
+
+    private static string GetOutcomeBadgeClass(string outcome) => outcome switch
+    {
+        "Success" => "badge-green",
+        "Error" => "badge-red",
+        "Expired" => "badge-orange",
+        _ => "badge-gray"
+    };
+}
